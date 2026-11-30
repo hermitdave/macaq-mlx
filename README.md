@@ -225,6 +225,43 @@ These were all discovered empirically and matter for anyone doing MXFP4 work in 
 4. **MLX's exponent rule differs from MACaQ's RTN.** MLX uses
    `e = ceil(log2(amax/6))` — the finest power-of-two scale that does not clip the
    block maximum. MACaQ uses `floor(log2(amax)) − 2` and then screens offsets.
+
+## W4A4 DiT (image diffusion transformer)
+
+**Status:** In-progress. [docs/W4A4_DIT_SPEC.md](docs/W4A4_DIT_SPEC.md) carries
+the full spec; this section is the summary.
+
+First model: `FLUX.2-klein-4B`. Pipeline: `macaq_dit.py quantize` (rotate →
+MXFP4 quantize → save) + `macaq_dit_model.py` loader shim (trust_remote_code).
+Baseline architecture is verified in [test_dit_pipeline.py](test_dit_pipeline.py).
+
+| Check | Result |
+|---|---|
+| `targets_dit` layer selector | 16/16 DiT linear layers selected (5×12 double + 2×2 single) |
+| Rotation + MXFP4 quantize | dequant round-trip max abs diff ≈ 0.59 |
+| W4A4 GEMM (`mx.quantized_matmul`) | max abs diff ≈ 0.22–0.24, rel. err ≈ 0.017 vs BF16 |
+| Nibble unpack (`SHIFT_AMT`) | by exponents (0,4,8,…), not powers of two — closed |
+
+### Files
+
+| Path | Purpose |
+|---|---|
+| `macaq_refine.py` | weight-only refiner (mxfp4 codes + BF16 teacher) |
+| `macaq_hadamard.py` | W4A16 Hadamard rotation + exponent screen + flip refinement |
+| `macaq_model.py` | loader shim + `MACaQLinear` (fused rotate + stock GEMM) |
+| `macaq_flip_kernel.py` | Metal fused flip refinement (research-only) |
+| `macaq_capture.py` | activation capture for Hessian computation |
+| `macaq_dit.py` (new) | W4A4-DiT quantization script |
+| `macaq_dit_model.py` (new) | DiT loader shim + `MACaQLinearDit` layer |
+| `test_dit_pipeline.py` (new) | DiT pipeline probe (selector + quantize + GEMM verified) |
+| `docs/W4A4_DIT_SPEC.md` (new) | Full W4A4-DiT spec |
+
+## Background
+
+- `experimental/native-omlx-kernel/`: native Metal GEMM kernels (research-only,
+  measured 0.08–0.77× stock; see `docs/NATIVE_KERNEL_PLAN.md`).
+- `docs/FUSED_KERNEL_PLAN.md`: Route A fused rotate kernel working plan.
+- `docs/NATIVE_KERNEL_PLAN.md`: native kernel investigation record (negative result).
    So `mx.quantize` is not a drop-in RTN baseline.
 5. **Packing gotcha (mine, not MLX's).** The packer multiplies nibbles by
    powers of two (1, 16, 256, …); unpacking must shift by the *exponents*
