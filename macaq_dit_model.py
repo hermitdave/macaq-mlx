@@ -140,10 +140,11 @@ class MACaQLinearDit(nn.Module):
         xt = x * self.pre_scale.astype(x.dtype)
         shape = x.shape
         k = shape[-1]
-        # Fall back to stock hadamard if the fused kernel is unavailable
+        # fused_rotate applies t internally, so pass the raw activation.
+        # (Passing xt here would apply the D1 scale twice.)
         if not _kernel_failed:
             try:
-                xr = fused_rotate(xt, self.pre_scale)
+                xr = fused_rotate(x, self.pre_scale)
             except Exception:
                 xr = None
             if xr is None:
@@ -187,9 +188,11 @@ def load_transformer(config):
     model = cls.from_config(config)
     mods = dict(model.named_modules())
     for path, spec in meta.get("modules", {}).items():
-        mod = mods.get(path)
+        # Convert manifest path (double underscore) to PyTorch path (dot)
+        pt_path = path.replace("__", ".")
+        mod = mods.get(pt_path)
         if not isinstance(mod, nn.Linear):
-            raise ValueError(f"MACaQ DiT module {path} is not a Linear")
+            raise ValueError(f"MACaQ DiT module {pt_path} (manifest: {path}) is not a Linear")
         ml = MACaQLinearDit(spec["in"], spec["out"], has_bias=bool(spec.get("bias", True)))
-        setattr(model, path, ml)
+        setattr(model, pt_path, ml)
     return model

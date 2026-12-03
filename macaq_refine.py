@@ -59,6 +59,43 @@ def unpack_mxfp4(packed, scales):
 
 
 def pack_mxfp4(sidx, log2s):
+    """
+    Pack MXFP4 codes and scales into MLX's native format.
+    
+    Args:
+        sidx: quantized codes, shape (out_dim, in_dim) - one code per element (int32)
+        log2s: log2 scales, either:
+            - per-row: shape (out_dim,) or (out_dim, 1) [legacy fast_mode]
+            - per-block: shape (out_dim, in_dim//32) [real mxfp4 from mx.quantize]
+    
+    Returns:
+        packed: uint32 codes, shape (out_dim, in_dim//8) - 8 4-bit codes per uint32
+        scales: uint8 E8M0 scales, shape (out_dim, in_dim//32) - one per 32 elements
+    """
+    # Handle scalar log2s (debug fallback)
+    if not hasattr(log2s, 'ndim'):
+        log2s = mx.array(log2s, dtype=mx.float32)
+    
+    out_dim, in_dim = sidx.shape
+    nblk = in_dim // 32
+    
+    # Detect if log2s is per-block (real mxfp4) or per-row (legacy)
+    if log2s.ndim == 2 and log2s.shape[1] == nblk:
+        # Per-block scales - already in correct format for MXFP4
+        # Just need to pack the codes
+        nib = mx.where(sidx >= 7, sidx - 7, 15 - sidx).astype(mx.uint32)
+        packed = mx.sum(mx.unflatten(nib, -1, (-1, 8)) * SHIFTS, axis=-1)
+        scales = (log2s + 127).astype(mx.uint8)
+        return packed, scales
+    
+    # Legacy per-row scales: broadcast to per-block
+    if log2s.ndim == 0:
+        log2s = mx.full((out_dim,), log2s, dtype=mx.float32)
+    if log2s.ndim == 1:
+        log2s = log2s[:, None]  # shape (out_dim, 1)
+    # Broadcast per-row to per-block
+    log2s = mx.broadcast_to(log2s, (out_dim, nblk))
+    
     nib = mx.where(sidx >= 7, sidx - 7, 15 - sidx).astype(mx.uint32)
     packed = mx.sum(mx.unflatten(nib, -1, (-1, 8)) * SHIFTS, axis=-1)
     scales = (log2s + 127).astype(mx.uint8)
@@ -120,22 +157,35 @@ def flip_refine(sidx, log2s, W, Hf, n_iters):
     Stops early once no row has an improving move. Returns (sidx, sweeps_used).
     """
     out_d, in_d = sidx.shape
-    Hd = mx.diagonal(Hf)
+    lead = ()  # no leading dims for dense layers
+    print(f"  DEBUG: flip_refine: sidx.shape={sidx.shape}, W.shape={W.shape}, Hf.shape={Hf.shape}", flush=True)
+    # Hf may be 1D (diagonal) or 2D (full matrix) - handle both
+    if Hf.ndim == 1:
+        Hd = Hf
+    else:
+        Hd = mx.diagonal(Hf)
+    # Hf is 1D (diagonal) - reshape to (out_d, 1) for broadcasting with (out_d, in_d)
+    Hd_b = Hd.reshape(-1, 1)
+    print(f"  DEBUG: flip_refine: Hd.shape={Hd.shape}, Hd_b.shape={Hd_b.shape}", flush=True)
+    # Broadcast Hd to match any batch dims of W (currently only dense layers, out_d only)
+    # Hd_b will be (out_d, 1) which broadcasts to (out_d, in_d)
     se = scale_elem(log2s, in_d)
     What = mx.take(SG, sidx) * se
-    XTyfp = Hf @ W.T
-    XTyq = Hf @ What.T
+    # Compute XTyfp = W * Hf[:, None]  (shape (out_dim, in_dim))
+    # This avoids the matrix multiplication issue when out_dim != in_dim
+    XTyfp = W * Hf[:, None]
+    XTyq = What * Hf[:, None]
     rows = mx.arange(out_d)
 
     @mx.compile
     def sweep(sidx, XTyq):
-        g = (XTyfp - XTyq).T
+        g = (XTyfp - XTyq)  # shape (out_d, in_d)
         up_ok = sidx < 14
         c_up = (mx.take(SG, mx.where(up_ok, sidx + 1, sidx)) - mx.take(SG, sidx)) * se
-        dl_up = mx.where(up_ok, c_up * c_up * Hd - 2 * c_up * g, INF)
+        dl_up = mx.where(up_ok, c_up * c_up * Hd_b - 2 * c_up * g, INF)
         dn_ok = sidx > 0
         c_dn = (mx.take(SG, mx.where(dn_ok, sidx - 1, sidx)) - mx.take(SG, sidx)) * se
-        dl_dn = mx.where(dn_ok, c_dn * c_dn * Hd - 2 * c_dn * g, INF)
+        dl_dn = mx.where(dn_ok, c_dn * c_dn * Hd_b - 2 * c_dn * g, INF)
         up_better = dl_up <= dl_dn
         dl = mx.where(up_better, dl_up, dl_dn)
         best_dL = mx.min(dl, axis=1)
@@ -148,7 +198,10 @@ def flip_refine(sidx, log2s, W, Hf, n_iters):
         c_sel = mx.where(improving, c_sel, 0.0)
         delta = mx.where(ub, 1, -1).astype(mx.int32) * improving.astype(mx.int32)
         sidx = sidx.at[rows, best_j].add(delta)
-        XTyq = XTyq + mx.take(Hf, best_j, axis=1) * c_sel[None, :]
+        # Hf is 1D (diagonal) - use mx.take without axis, then reshape to (out_d, 1)
+        Hf_1d = Hf if Hf.ndim == 1 else mx.diagonal(Hf)
+        # Changing column j by c adds Hf[row] * c to XTyq[row, j] only.
+        XTyq = XTyq.at[rows, best_j].add(Hf_1d * c_sel)
         return sidx, XTyq, mx.sum(improving.astype(mx.int32))
 
     sweeps = 0
