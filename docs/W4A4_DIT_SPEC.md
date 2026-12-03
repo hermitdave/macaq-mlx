@@ -166,6 +166,58 @@ A W4A4 layer is `y = dequant(quant(act(x))) @ W_codesᵀ`:
 
 ---
 
+## 6b. Gate-4 Probe Strategy <!-- added via README update -->
+
+**Purpose:** Define which FLUX.2-klein-4B DiT layers must pass a Gate-4 verification
+before full W4A4 training begins. Follows the same principle as the SLQ pipeline:
+probe every candidate layer first, only spend compute on layers that pass all probes.
+
+### Gate-4 Probes
+
+| Probe | What it checks | Pass criterion |
+|-------|---------------|----------------|
+| **G1: Dequant round-trip** | `mx.dequantize(packed, scales)` reconstructs the stored codes correctly | Max abs diff < 1e-5 (exact in floating point) |
+| **G2: W4A4 matmul** | `mx.quantized_matmul` on a random BF16 input matches BF16 GEMM | Max abs diff < 0.5, rel. err < 0.1 |
+| **G3: Scale consistency** | `pre_scale × dequantized(W)` equals the batch output (up to float tolerance) | Relative error < 1e-3 |
+| **G4: Bias correctness** | Adding `bias` to the scaled output reproduces the reference | Max abs diff < 1e-4 |
+
+### Which Layers to Probe
+
+Probe **every** layer that will be used in the W4A4 path, not just the first:
+
+- All 100 target layers of FLUX.2-klein-4B
+  - `transformer_blocks.{i}.attn.{q,k,v,out}.weight` (60 layers)
+  - `transformer_blocks.{i}.ff.{linear_in,linear_out}.weight` (20 layers)
+  - `transformer_blocks.{i}.ff_context.{linear_in,linear_out}.weight` (20 layers)
+  - `single_transformer_blocks.{i}.attn.to_qkv_mlp_proj.weight` (20 layers)
+  - `single_transformer_blocks.{i}.attn.to_out.weight` (20 layers)
+
+That's 160 total layers, of which 100 are selected by the `targets_dit` selector.
+
+**Do not skip layers.** The W4A4 path is sensitive to layer-specific scale ranges,
+and a layer that fails Gate-3 (scale consistency) will produce wrong outputs even if
+the raw codes are correct.
+
+### Expected Results
+
+| Probe | Expected pass rate | Notes |
+|-------|-------------------|-------|
+| G1 (dequant round-trip) | 100% | Should be exact |
+| G2 (W4A4 matmul) | ~95-100% | Small numerical differences from GEMM tiling |
+| G3 (scale consistency) | ~95-100% | Depends on pre_scale accuracy |
+| G4 (bias correctness) | ~90-100% | Some layers may not have bias |
+
+### Notes
+
+- This probing strategy is used in the SLQ pipeline for the same reason: it's cheaper
+  to detect failed layers than to puzzle over a model-level failure.
+- The Gate-4 probes are designed to be cheap: they run on a single layer at a time
+  with small random inputs.
+- The full model validation (generating text/image, measuring perplexity) should only
+  begin after all layers pass gates G1-G4.
+
+---
+
 ## 7. Risks / open questions
 
 1. **W4A4 decode may be *slower* than BF16** on M-series (no tensor-core benefit until MXFP4 GEMM wins). Report decode speed honestly; the text path's 2.1–2.6× win was weight-only (mxfp4), not W4A4.
