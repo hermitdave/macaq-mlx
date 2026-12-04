@@ -188,10 +188,15 @@ def _try_gemv(x, t, w, scales, out_dims):
 
 
 class MACaQLinear(nn.Module):
-    """Drop-in Linear holding MXFP4 codes of a Hadamard-rotated weight."""
+    """Drop-in Linear holding MXFP4 codes of a Hadamard-rotated weight.
+
+    Modes:
+      - "w4a4" (default): quantized_matmul with on-the-fly MXFP4 activation quant
+      - "w4a16": dequantize weights once, then regular bf16 matmul (weight-only)
+    """
 
     def __init__(self, input_dims, output_dims, block=BLOCK, has_t=True,
-                 rotate=True, fused: "bool | str" = False):
+                 rotate=True, fused: "bool | str" = False, quant_mode: str = "w4a4"):
         super().__init__()
         if input_dims % block:
             raise ValueError(f"input width {input_dims} not divisible by {block}")
@@ -200,20 +205,46 @@ class MACaQLinear(nn.Module):
         self.fused_mode = fused if isinstance(fused, str) else (
             "rotate" if fused else "none")
         self.fused = self.fused_mode != "none"
+        if quant_mode not in ("w4a4", "w4a16"):
+            raise ValueError(
+                f"quant_mode must be 'w4a4' or 'w4a16', got {quant_mode!r}")
+        self.quant_mode = quant_mode  # "w4a4" or "w4a16"
+        
+        # MXFP4 storage: packed E2M1 codes + E8M0 block scales
         self.weight = mx.zeros((output_dims, input_dims // 8), dtype=mx.uint32)
         self.scales = mx.zeros((output_dims, input_dims // block), dtype=mx.uint8)
         if has_t:
             self.t = mx.ones((input_dims,), dtype=mx.bfloat16)
         self.freeze()
 
+        # Cached dequantized weights for W4A16 mode
+        self._weight_dequant = None
+
+    def _ensure_dequant(self):
+        """Lazily dequantize weights for W4A16 mode."""
+        if self.quant_mode == "w4a16" and self._weight_dequant is None:
+            # Dequantize MXFP4 -> bf16
+            self._weight_dequant = mx.dequantize(
+                self.weight, self.scales, 
+                group_size=self.block, bits=4, mode="mxfp4"
+            ).astype(mx.bfloat16)
+            # Apply inverse rotation (Hadamard is self-inverse up to scaling)
+            # Weights are stored as W' = (W / t) @ B, so W = W' @ B * t
+            # But since we want y = x @ W^T = x @ (B @ W'^T) = (x @ B) @ W'^T
+            # The rotation is already applied to activations, so we use W' directly
+            # No additional transform needed on weights
+
     def __call__(self, x):
-        if "t" in self and self.fused_mode == "gemm" and math.prod(x.shape[:-1]) <= 8:
+        # Handle fused GEMV path (existing)
+        if (self.quant_mode != "w4a16" and "t" in self
+                and self.fused_mode == "gemm" and math.prod(x.shape[:-1]) <= 8):
             final = _try_gemv(x, self.t, self.weight, self.scales, self.weight.shape[0])
             if final is not None:
                 return final
+        
         rotated = None
         if "t" in self:
-            if self.fused:
+            if self.quant_mode == "w4a4" and self.fused:
                 rotated = _try_fused(x, self.t)
             if rotated is None:
                 x = x * self.t.astype(x.dtype)
@@ -224,10 +255,17 @@ class MACaQLinear(nn.Module):
             x = mx.hadamard_transform(
                 x.reshape(*shape[:-1], shape[-1] // self.block, self.block)
             ).reshape(shape)
-        return mx.quantized_matmul(
-            x, self.weight, self.scales, transpose=True,
-            group_size=self.block, bits=4, mode="mxfp4"
-        )
+        
+        if self.quant_mode == "w4a16":
+            # Weight-only: dequantize once, then regular bf16 matmul
+            self._ensure_dequant()
+            return x @ self._weight_dequant.T
+        else:
+            # W4A4: on-the-fly MXFP4 activation quant + quantized_matmul
+            return mx.quantized_matmul(
+                x, self.weight, self.scales, transpose=True,
+                group_size=self.block, bits=4, mode="mxfp4"
+            )
 
 
 class ModelArgs:
@@ -249,6 +287,7 @@ class Model:
         model = base_cls(base_args.from_dict(config))
         mods = dict(model.named_modules())
         fused = str(meta.get("fused", "none"))
+        quant_mode = str(meta.get("quant_mode", "w4a4"))  # default to w4a4
         new = []
         for path, spec in meta["modules"].items():
             mod = mods.get(path)
@@ -261,6 +300,7 @@ class Model:
                 has_t=bool(spec.get("has_t", True)),
                 rotate=bool(spec.get("rotate", True)),
                 fused=fused,
+                quant_mode=quant_mode,
             )))
         model.update_modules(tree_unflatten(new))
         return model
