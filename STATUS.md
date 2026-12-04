@@ -91,3 +91,22 @@ Still untracked: `README.md` (stale pre-fix numbers), scratch/debug scripts, `ou
 4. Follow-up on the MLX text-model w4a4 activation path (guard test showed w4a4 == w4a16
    on a synthetic bf16 input; the DiT path is validated, the text path is not).
 5. Image-level result is one prompt/seed/4 steps; a small sweep would firm it up.
+
+## Session handoff / plan
+
+- Next step is the real text-encoder calibration; see `PLAN.md` for the full
+  pilot -> full re-run -> validation -> re-measure plan.
+- Current valid build: `output/flux2-klein-w4a4-gates` (3.92 GB).
+  Broken superseded build: `...-gates-broken-20261203` (13.63 GB, do not use).
+  MLX variant: `...-w4a4-mlx` (7.77 GB).
+- The placeholder Hessian cache is
+  `output/flux2-klein-w4a4-gates/hessian_cache/hessian_diags.npz` (1,989 KB) and
+  was built from the random embedding matrix — do not reuse it for the real run.
+- The placeholder is in `macaq_dit.py` (~lines 355-363):
+  `emb_matrix = torch.randn(50257, 7680)` + `F.embedding(enc_ids, emb_matrix)`.
+  The real path needs the Qwen3 text encoder/tokenizer and the DiT's real
+  context dim (the 7680 may be the DiT context, not the Qwen3 hidden size).
+- Decisions needed: pilot vs full; calibration set (`data/calibration.txt` as-is?);
+  new output dir (suggestion `...-v5`); whether to remove the broken 13.63 GB build later.
+- Cleanup: experimental/debug scripts moved to `scratch_archive/` (preserved, not
+  deleted); `__pycache__`, `.pyc`, `.DS_Store`, and empty output dirs removed.
