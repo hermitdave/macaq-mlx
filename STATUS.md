@@ -108,5 +108,8 @@ Still untracked: `README.md` (stale pre-fix numbers), scratch/debug scripts, `ou
   context dim (the 7680 may be the DiT context, not the Qwen3 hidden size).
 - Decisions needed: pilot vs full; calibration set (`data/calibration.txt` as-is?);
   new output dir (suggestion `...-v5`); whether to remove the broken 13.63 GB build later.
-- Cleanup: experimental/debug scripts moved to `scratch_archive/` (preserved, not
-  deleted); `__pycache__`, `.pyc`, `.DS_Store`, and empty output dirs removed.
+- Cleanup: 32 experimental/debug scripts moved to `scratch_archive/` (preserved,
+  not deleted; none were referenced elsewhere); `__pycache__`, `.pyc`,
+  `output/.DS_Store`, and the empty `output/flux2-klein-w4a4/` removed. The
+  `-gates-final/-v2/-v3` dirs contain only `macaq.json` manifests and were left
+  in place. The broken 13.63 GB build and the 7.77 GB MLX variant are untouched.
