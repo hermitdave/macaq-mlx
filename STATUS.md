@@ -17,6 +17,7 @@
 | Weight rel L2 (storage) | 11.78% mean (median 11.74, p95 12.39, max 13.06) |
 | Output rel L2 — weight-only (dequantized weights, fp32 matmul) | 24.20%, cosine 0.9725, SNR 12.32 dB |
 | Output rel L2 — true W4A4 (weight + activation quant) | **35.43%, cosine 0.9427, SNR 9.01 dB** (max abs 1.187, mean abs 0.226) |
+| Image-level, 1 prompt / seed 42 / 4 steps / 512x512 | **PSNR 17.21 dB, SSIM 0.624 (Gaussian), MAE 21.8/255**; low-frequency corr 0.935 — same scene/composition, fine detail and text degraded |
 
 Note: the 24.20% is *weight-only* error. The true W4A4 runtime also quantizes activations;
 that is what `eval_dit_w4a4_e2e.py` measures. It is not an image-quality number —
@@ -60,25 +61,33 @@ the input is a synthetic latent/text embedding, not a real prompt.
 - Caveats if you opt into w4a16 globally: (a) one config key switches every wrapped
   module — for individually-wrapped MoE experts this adds a bf16 dequant copy per
   expert (memory); (b) `_weight_dequant` is cached and goes stale if weights are swapped
-  after first forward; (c) the `fused_mode="gemm"` path runs before the mode branch and
-  still uses packed weights for small batches; (d) an unknown `quant_mode` silently
-  falls back to w4a4 (should probably raise); (e) the bf16 matmul assumes bf16/fp16
-  activations.
+  after first forward; (c) the bf16 matmul assumes bf16/fp16 activations.
+- Fixed in commit 1f8efe5: unknown `quant_mode` now raises (no silent fallback), and
+  the `fused_mode="gemm"` / fused-rotation fast paths are skipped in w4a16 so it always
+  uses the dequant matmul. `test_w4a16_guard.py` passes: default w4a4, invalid mode
+  raises, w4a16 fused == non-fused, w4a16 == explicit dequant matmul.
+- Note: in the synthetic bf16 guard test, the MLX `quantized_matmul` w4a4 path produced
+  bit-identical output to w4a16, which is unexpected for a true W4A4 activation quant.
+  The DiT/torch path is validated at 35.43%; the MLX text-model activation path was not
+  independently output-verified — worth a follow-up before trusting the text-model w4a4 label.
 
 ## Commits
 
 - `e8096aa` fix(dit): packing / screen / fused pre-scale fixes
 - `635a18b` feat(dit): BF16 eval, configurable combiner, rerun scripts, data, docs
 - `24761b8` test(dit): 20 smoke/comparison scripts
+- `1f8efe5` feat(model): opt-in W4A16 mode with guard and fused-path fix
+- `56b7b3c` test(dit): true W4A4 end-to-end eval and image comparison
 
-Uncommitted: `README.md` (still has stale pre-fix numbers), `macaq_model.py` (W4A16
-feature), `eval_dit_w4a4_e2e.py` (new), scratch scripts, `output/`.
+Still untracked: `README.md` (stale pre-fix numbers), scratch/debug scripts, `output/`.
 
 ## Still open
 
-1. True end-to-end W4A4 transformer number (running).
-2. Image-level comparison (same-seed BF16 vs W4A4 through `FluxPipeline`, SSIM/LPIPS).
-3. Real text-encoder calibration (current Hessians come from the placeholder random
-   embedding matrix), then re-quantize and re-measure.
-4. End-to-end mlx-lm/oMLX load of the DiT shim (single-layer fix validated only).
-5. Decide on W4A16 guards/tests and commit `macaq_model.py` + README separately.
+1. Real text-encoder calibration (current Hessians come from the placeholder random
+   embedding matrix), then re-quantize and re-measure — this is the main lever for the
+   35.43% / 17.2 dB image result.
+2. End-to-end mlx-lm/oMLX load of the DiT shim (single-layer fix validated only).
+3. README still has stale pre-fix numbers; update with the 11.78 / 24.20 / 35.43 figures.
+4. Follow-up on the MLX text-model w4a4 activation path (guard test showed w4a4 == w4a16
+   on a synthetic bf16 input; the DiT path is validated, the text path is not).
+5. Image-level result is one prompt/seed/4 steps; a small sweep would firm it up.

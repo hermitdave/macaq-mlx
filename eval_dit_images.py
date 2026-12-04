@@ -83,16 +83,21 @@ def set_submodule(root, dotted, new):
     setattr(parent, parts[-1], new)
 
 
-def ssim_torch(a, b):
-    """a,b: uint8 HxWx3 tensors on the same device."""
+def ssim_torch(a, b, win=11, sigma=1.5):
+    """Standard Gaussian-windowed SSIM (a,b: uint8 HxWx3 tensors)."""
     a = a.float().permute(2, 0, 1)[None] / 255.0
     b = b.float().permute(2, 0, 1)[None] / 255.0
+    coords = torch.arange(win, dtype=torch.float32) - win // 2
+    g = torch.exp(-(coords ** 2) / (2 * sigma ** 2))
+    g = g / g.sum()
+    k = (g[:, None] * g[None, :])[None, None].repeat(3, 1, 1, 1)
     c1, c2 = (0.01) ** 2, (0.03) ** 2
-    mu_x = torch.nn.functional.avg_pool2d(a, 3, 1, 1)
-    mu_y = torch.nn.functional.avg_pool2d(b, 3, 1, 1)
-    sigma_x = torch.nn.functional.avg_pool2d(a * a, 3, 1, 1) - mu_x * mu_x
-    sigma_y = torch.nn.functional.avg_pool2d(b * b, 3, 1, 1) - mu_y * mu_y
-    sigma_xy = torch.nn.functional.avg_pool2d(a * b, 3, 1, 1) - mu_x * mu_y
+    pad = win // 2
+    mu_x = torch.nn.functional.conv2d(a, k, padding=pad, groups=3)
+    mu_y = torch.nn.functional.conv2d(b, k, padding=pad, groups=3)
+    sigma_x = torch.nn.functional.conv2d(a * a, k, padding=pad, groups=3) - mu_x * mu_x
+    sigma_y = torch.nn.functional.conv2d(b * b, k, padding=pad, groups=3) - mu_y * mu_y
+    sigma_xy = torch.nn.functional.conv2d(a * b, k, padding=pad, groups=3) - mu_x * mu_y
     s = ((2 * mu_x * mu_y + c1) * (2 * sigma_xy + c2)) / (
         (mu_x * mu_x + mu_y * mu_y + c1) * (sigma_x + sigma_y + c2))
     return s.mean().item()
