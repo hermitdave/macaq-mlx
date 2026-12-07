@@ -109,6 +109,58 @@ synthetic metric still favors gates (35.43 vs 37.41). Keep both builds: gates as
 the reference, v5-real as the real-text alternative; a larger sweep with a
 perceptual metric (and more seeds) is needed for a definitive call.
 
+### Popular MLX 4-bit baseline (2026-12-07)
+
+`mlx-community/FLUX.2-Klein-4B-4bit` (29,436 downloads) is the most popular
+public MLX quant of FLUX.2-klein-4B: a standard MLX affine 4-bit, weight-only
+(W4A16) transformer quant, group size 64, mflux 0.17.5 layout
+(transformer 2.18 GB; text encoder/VAE BF16). The 8-bit
+`flux2-klein-4b-8bit` is the other popular MLX quant, but 8-bit is not a
+comparable bit-width.
+
+`eval_mlx4bit_torch.py` dequantizes the MLX 4-bit safetensors with MLX and
+loads the 169 transformer tensors (109 linears + 60 norms) into the same torch
+`Flux2KleinPipeline`, then runs the same 5 prompts / seed 42 / 4 steps /
+512x512 as the multi-prompt eval. The load is exact (0 missing/unexpected
+tensors); the dequantized weights are the MLX 4-bit values, not a re-quant.
+
+| prompt | gates | v5_real | mlx4bit (W4A16) |
+|---|---|---|---|
+| 01_cyberpunk | 17.211 / 0.6242 / 21.82 | 17.037 / 0.6243 / 22.28 | 18.208 / 0.7026 / 18.82 |
+| 02_fox_snow | 14.189 / 0.6239 / 31.83 | 14.882 / 0.6519 / 27.36 | 19.253 / 0.8200 / 14.04 |
+| 03_library | 22.034 / 0.7119 / 11.83 | 21.594 / 0.6616 / 12.21 | 22.443 / 0.6886 / 11.26 |
+| 04_astronaut_horse | 17.550 / 0.6559 / 19.47 | 18.552 / 0.6908 / 17.06 | 17.851 / 0.7127 / 17.44 |
+| 05_ukiyo_village | 14.187 / 0.6021 / 29.97 | 14.296 / 0.6147 / 30.66 | 14.187 / 0.6396 / 29.43 |
+| **mean** | **17.034 / 0.6436 / 22.98** | **17.272 / 0.6487 / 21.92** | **18.388 / 0.7127 / 18.20** |
+
+4bit - v5_real per prompt: 01 +1.170 / +0.0783 / -3.465; 02 +4.371 /
++0.1682 / -13.322; 03 +0.848 / +0.0271 / -0.953; 04 -0.701 / +0.0218 /
++0.386; 05 -0.109 / +0.0250 / -1.237. The MLX 4-bit wins 3/5 on PSNR,
+5/5 on SSIM, 4/5 on MAE; the mean gain is +1.116 PSNR / +0.0641 SSIM /
+-3.718 MAE.
+
+Visual check (sheets in `output/mlx_compare/mlx4bit_torch/compare/`):
+- 02_fox_snow: mlx4bit is a near-match to BF16 (same 3/4 pose, background,
+  lighting); v5_real is a full side profile and gates is a frontal portrait.
+  This is the clearest case: the W4A16 MLX 4-bit preserves the BF16
+  composition almost exactly; v5_real does not.
+- 05_ukiyo_village: gates is closest to BF16, v5_real second, mlx4bit third
+  (extra top-right branch, shifted mountains/houses, missing top-right
+  calligraphy). mlx4bit has the highest SSIM on 05 (0.6396) but the metric
+  does not capture the composition change. 01/03/04 metrics are strong but
+  were not independently visually verified.
+
+Caveat: the MLX repo is W4A16 (weight-only); v5-real is W4A4 (weight +
+activation). The comparison is image fidelity against the same BF16
+reference, not a same-scheme W4A4-vs-W4A4 comparison. A public W4A4 MLX
+quant of FLUX.2-klein-4B was not found; the MLX 4-bit is a strong
+W4A16 baseline, and v5-real's W4A4 error is not negligible relative to it.
+
+Artifacts: `eval_mlx4bit_torch.py`,
+`output/mlx_compare/mlx4bit_torch/summary.csv`, and the per-prompt
+comparison sheets. The script reuses the existing `eval_dit_images.py`
+path; it downloads only the `transformer/*` safetensors from the HF repo.
+
 ### True W4A4 measurement (fixed torch quantizer)
 
 - `eval_dit_w4a4_e2e.py` builds `W4A4ActLinear` (dequant W' + MXFP4 activation) and
@@ -176,13 +228,17 @@ compare sheets are committed).
 
 ## Still open
 
-1. Real-text calibration, the single-prompt eval, and the 5-prompt multi-prompt
-   eval are **done**. Global multi-prompt metrics slightly favor v5-real
-   (+0.238 PSNR / +0.0051 SSIM / -1.068 MAE), but the per-prompt spread is large
-   and the visual check does not show a clear perceptual win (02/04 composition
-   favors gates; 03 both favor gates). The synthetic metric still favors gates
-   (35.43 vs 37.41). Remaining: a larger sweep with a perceptual metric and more
-   seeds for a definitive call.
+1. Real-text calibration, the single-prompt eval, the 5-prompt multi-prompt
+   eval, and the popular MLX 4-bit baseline are **done**. Global multi-prompt
+   metrics slightly favor v5-real (+0.238 PSNR / +0.0051 SSIM / -1.068 MAE),
+   but the per-prompt spread is large and the visual check does not show a
+   clear perceptual win (02/04 composition favors gates; 03 both favor gates).
+   The synthetic metric still favors gates (35.43 vs 37.41). The popular MLX
+   4-bit (W4A16) beats v5-real (W4A4) on the 5-prompt mean (+1.116 PSNR /
+   +0.0641 SSIM / -3.718 MAE; 3/5 PSNR, 5/5 SSIM, 4/5 MAE), but the schemes
+   are not matched. Remaining: a same-scheme W4A4 MLX baseline (or a W4A4
+   sweep) and a larger sweep with a perceptual metric and more seeds for a
+   definitive call.
 2. End-to-end mlx-lm/oMLX load of the DiT shim (single-layer fix validated only).
 3. README still has stale pre-fix numbers; update with the 11.78 / 24.20 / 35.43 figures.
 4. Follow-up on the MLX text-model w4a4 activation path (guard test showed w4a4 == w4a16
