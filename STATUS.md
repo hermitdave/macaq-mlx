@@ -64,13 +64,50 @@ a rebuilt build (`v5-real`), keeping the gates build as the measured reference.
   centered tower; v5-real keeps the horizon low/hazy with a faint right-shifted
   spire (closer to the BF16 skyline). The single-prompt result is mixed and within
   noise; it is not a clear win for the real Hessian.
-- Decision: keep `output/flux2-klein-w4a4-gates` as the valid measured build and
-  `output/v5-real` as the real-text calibrated alternative. Do not overwrite the
-  gates. The real Hessian is not a measured improvement on either the synthetic or
-  the single-prompt real-image metric; the gates build stays the reference.
-- Remaining: a multi-prompt / multi-seed sweep would firm up the image-level result
-  (one prompt/seed is not enough); the real-text build is still a legitimate
-  alternative for real prompts, just not a measured improvement.
+- Decision: keep `output/flux2-klein-w4a4-gates` as the reference for the synthetic
+  metric and the composition checks; keep `output/v5-real` as the real-text
+  alternative. The multi-prompt global image metrics slightly favor v5-real
+  (+0.238 PSNR / +0.0051 SSIM / -1.068 MAE), but the per-prompt spread and the
+  visual check do not show a clear perceptual win. Do not overwrite the gates.
+### Multi-prompt image eval (5 prompts / seed 42 / 4 steps / 512x512)
+
+`eval_dit_images_multi.py` generated one BF16 reference per prompt, then one true
+W4A4 image per build, and wrote `output/multi_prompt/run1/summary.csv` plus
+per-prompt comparison sheets. Prompts: cyberpunk, red fox in snow, cozy library,
+astronaut riding a horse, Japanese woodblock village.
+
+| prompt | gates PSNR/SSIM/MAE | v5_real PSNR/SSIM/MAE | dPSNR | dSSIM | dMAE |
+|---|---|---|---|---|---|
+| 01_cyberpunk | 17.211 / 0.6242 / 21.82 | 17.037 / 0.6243 / 22.28 | -0.174 | +0.0001 | +0.466 |
+| 02_fox_snow | 14.189 / 0.6239 / 31.83 | 14.882 / 0.6519 / 27.36 | +0.692 | +0.0280 | -4.467 |
+| 03_library | 22.034 / 0.7119 / 11.83 | 21.594 / 0.6616 / 12.21 | -0.439 | -0.0503 | +0.382 |
+| 04_astronaut_horse | 17.550 / 0.6559 / 19.47 | 18.552 / 0.6908 / 17.06 | +1.002 | +0.0349 | -2.416 |
+| 05_ukiyo_village | 14.187 / 0.6021 / 29.97 | 14.296 / 0.6147 / 30.66 | +0.109 | +0.0126 | +0.697 |
+| **mean** | **17.034 / 0.6436 / 22.98** | **17.272 / 0.6487 / 21.92** | **+0.238** | **+0.0051** | **-1.068** |
+
+Global metrics: v5-real wins on mean PSNR/SSIM/MAE, but the per-prompt spread is
+large (dPSNR -0.44 to +1.00); it wins 3/5 on PSNR, 4/5 on SSIM, 2/5 on MAE. The
+single-prompt cyberpunk was a worst case for v5-real, not the average.
+
+Visual check of the comparison sheets (BF16 / gates / v5_real):
+- 02_fox_snow and 04_astronaut_horse: v5-real wins the global metrics, but the
+  vision check says gates is closer in composition/subject (v5-real shifts the fox
+  to profile / shifts the rider and adds a large planet plus a foreground saucer;
+  gates keeps the BF16 framing but has local artifacts: a blue tag and striped tail
+  on the fox; a missing planet and extra foreground plants on the astronaut image).
+- 03_library: metrics and vision agree — gates is closer (composition/bookshelves/
+  chair align; v5-real shifts the chair, loses the crest, distorts the cat drape,
+  though its cat fur color is closer).
+- 01/05: metrics are close/mixed; not independently visually verified.
+
+Conclusion: the multi-prompt global metrics give v5-real a small average win, but
+the per-prompt variance is high and the visual check does not corroborate a clear
+perceptual win (the two largest global-metric wins are compositionally worse for
+v5-real; the one prompt where metrics and vision agree, gates wins). This is a
+prompt-dependent, metric-dependent effect, not a clear quality improvement. The
+synthetic metric still favors gates (35.43 vs 37.41). Keep both builds: gates as
+the reference, v5-real as the real-text alternative; a larger sweep with a
+perceptual metric (and more seeds) is needed for a definitive call.
 
 ### True W4A4 measurement (fixed torch quantizer)
 
@@ -132,15 +169,19 @@ a rebuilt build (`v5-real`), keeping the gates build as the measured reference.
 Still uncommitted: `README.md`, `eval_ppl.py`, `build_qwen4_student.py`,
 `macaq_refine_stream_qwen4.py`, `poc/`, `scratch_archive/`, the build
 directories under `output/` (the 1.94 MB real-calib npz is committed; the
-3.92 GB builds are not), and `output/e2e_compare_4panel_seed42.png`.
+3.92 GB builds are not), `output/e2e_compare_4panel_seed42.png`, and the
+per-build/smoke images under `output/multi_prompt/` (the run summary CSV and
+compare sheets are committed).
 
 ## Still open
 
-1. Real-text calibration and the single-prompt real-image eval are **done**. The
-   synthetic metric regresses (37.41 vs 35.43); the real-image result is mixed
-   (gates better on full-frame PSNR/MAE, v5-real better on the distant tower), with
-   no clear win. Remaining: a multi-prompt / multi-seed sweep to firm up the image
-   result, then decide whether v5-real is worth keeping as the real-text build.
+1. Real-text calibration, the single-prompt eval, and the 5-prompt multi-prompt
+   eval are **done**. Global multi-prompt metrics slightly favor v5-real
+   (+0.238 PSNR / +0.0051 SSIM / -1.068 MAE), but the per-prompt spread is large
+   and the visual check does not show a clear perceptual win (02/04 composition
+   favors gates; 03 both favor gates). The synthetic metric still favors gates
+   (35.43 vs 37.41). Remaining: a larger sweep with a perceptual metric and more
+   seeds for a definitive call.
 2. End-to-end mlx-lm/oMLX load of the DiT shim (single-layer fix validated only).
 3. README still has stale pre-fix numbers; update with the 11.78 / 24.20 / 35.43 figures.
 4. Follow-up on the MLX text-model w4a4 activation path (guard test showed w4a4 == w4a16
