@@ -165,6 +165,7 @@ perceptual metric (and more seeds) is needed for a definitive call.
 - `1f8efe5` feat(model): opt-in W4A16 mode with guard and fused-path fix
 - `56b7b3c` test(dit): true W4A4 end-to-end eval and image comparison
 - `09a36d8` feat(hessian): real-text calibration cache and --hessian-cache path
+- `e494cfa` test(images): add 5-prompt multi-prompt eval and record results
 
 Still uncommitted: `README.md`, `eval_ppl.py`, `build_qwen4_student.py`,
 `macaq_refine_stream_qwen4.py`, `poc/`, `scratch_archive/`, the build
