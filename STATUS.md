@@ -1,4 +1,24 @@
-# STATUS — MACaQ W4A4 FLUX.2-klein-4B (2026-12-04)
+# STATUS — MACaQ FLUX.2-klein-4B (W4A4 experimental / W4A16 target, 2026-12-07)
+
+## Status / decision
+
+**Experimental.** The W4A4 DiT path is not a production replacement. The measured
+target for diffusion support is **W4A16**: MLX affine 4-bit is the strongest
+measured W4A16 (**19.1095 / 0.7437 / 17.3392 / 0.2039** PSNR / SSIM / MAE /
+LPIPS), the MACaQ W4A16 is **17.8256–18.0058 / 0.7017–0.7118 / 20.1349–21.2010 /
+0.2297–0.2403**, and the Hadamard/flip refinement is a wash (clean 0-flip
+Hadamard vs no-Hadamard: 17.8256 vs 17.9384, 11/20; 256-flip Hadamard vs
+0-flip Hadamard: +0.1802, 11/20, mixed MAE/LPIPS). W4A4 is
+**16.6645–16.7973 / 0.6432–0.6504 / 24.4950–26.0236 / 0.2775–0.2866**. W4A4 is
+only a fallback if the runtime forces activation quantization. Full findings:
+[docs/W4A16_HADAMARD_ABLATION.md](docs/W4A16_HADAMARD_ABLATION.md).
+
+The W4A16 builds are 100 modules / 300 tensors; the clean 0-flip pair has
+`pre_scale` bit-identical to the gates build (max abs diff 0.0 on the sampled
+keys). The 256-flip no-Hadamard build is still outstanding; the 0-flip clean pair
+is the current Hadamard ablation. The MLX W4A16 is cross-scheme (affine group-64
+vs MACaQ MXFP4 group-32), so the ~1.1–1.3 PSNR gap includes the weight-quant and
+calibration choice.
 
 ## Checkpoint
 
@@ -282,7 +302,12 @@ basis fix is in `make_variant`.
 - `7b609a1` test(images): add popular MLX 4-bit baseline
 - `b594370` test(images): 10-prompt x 2-seed v2 measurement with LPIPS; add real-activation per-block W4A4 decomposition comparison
 
-Still uncommitted: `README.md`, `eval_ppl.py`, `build_qwen4_student.py`,
+Committed in the experimental commit: `README.md`, `STATUS.md`,
+`macaq_dit.py`, `macaq_dit_model.py`, `eval_dit_w4a4_e2e.py`,
+`eval_dit_images_multi.py`, `eval_images_v2.py`, and
+`docs/W4A16_HADAMARD_ABLATION.md`.
+
+Still untracked/local (not committed): `eval_ppl.py`, `build_qwen4_student.py`,
 `macaq_refine_stream_qwen4.py`, `poc/`, `scratch_archive/`, the build
 directories under `output/` (the 1.94 MB real-calib npz is committed; the
 3.92 GB builds are not), `output/e2e_compare_4panel_seed42.png`, and the
@@ -306,12 +331,18 @@ compare sheets are committed).
    sweep), a targeted weight-refinement test for blocks 04/00, and a larger
    per-block prompt/seed sweep for a definitive call.
 2. End-to-end mlx-lm/oMLX load of the DiT shim (single-layer fix validated only).
-3. README still has stale pre-fix numbers; update with the 11.78 / 24.20 / 35.43 figures.
+3. The W4A4 README section still contains some stale pre-fix details (e.g. 79 GB
+   output, "W4A4 GEMM in-progress"); the status is now marked experimental and
+   points to the W4A16 findings doc. A full README cleanup remains optional.
 4. Follow-up on the MLX text-model w4a4 activation path (guard test showed w4a4 == w4a16
    on a synthetic bf16 input; the DiT path is validated, the text path is not).
 5. The v2 image result is 10 prompts x 2 seeds / 4 steps with LPIPS; the
    per-block diagnostic is 3 prompts / 1 seed / 25 blocks. A larger per-block
    prompt/seed sweep would firm up the block rankings.
+6. W4A16 target: improve the base MXFP4 weight quant/calibration to close the
+   1.10–1.28 PSNR gap to MLX affine 4-bit; keep W4A4 experimental unless the
+   runtime forces activation quantization. The 256-flip no-Hadamard build is
+   still outstanding.
 
 ## Session handoff / plan
 

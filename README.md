@@ -9,6 +9,10 @@ BF16 teacher, with **no runtime change, no format change, and no online transfor
 > it; the technique appears there as Appendix 0.C, "Extending Flip-Refinement to
 > Vector-Quantized Weights".
 
+> **Status:** the MLX weight-only port is the main result. The W4A4 DiT path is
+> **experimental**, and the measured diffusion target is **W4A16**, not W4A4.
+> See [docs/W4A16_HADAMARD_ABLATION.md](docs/W4A16_HADAMARD_ABLATION.md).
+
 The output is a standard MLX quantized model: same file layout, same
 `{"mode": "mxfp4", "group_size": 32, "bits": 4}` config, loads with stock
 `mlx_lm.generate`.
@@ -228,11 +232,14 @@ These were all discovered empirically and matter for anyone doing MXFP4 work in 
 
 ## W4A4 DiT (image diffusion transformer)
 
-**Status:** In-progress. [docs/W4A4_DIT_SPEC.md](docs/W4A4_DIT_SPEC.md) carries
-the full spec; this section is the summary.
+**Status:** Experimental / not production. The W4A4 DiT path is a research/ablation
+fallback. The measured diffusion target is **W4A16**. The full findings are in
+[docs/W4A16_HADAMARD_ABLATION.md](docs/W4A16_HADAMARD_ABLATION.md); the full spec
+is [docs/W4A4_DIT_SPEC.md](docs/W4A4_DIT_SPEC.md). This section is the summary.
 
-First model: `FLUX.2-klein-4B`. Pipeline: `macaq_dit.py quantize` (rotate →
-MXFP4 quantize → save) + `macaq_dit_model.py` loader shim (trust_remote_code).
+First model: `FLUX.2-klein-4B`. Pipeline: `macaq_dit.py` (rotate →
+MXFP4 quantize → save; the CLI has no `quantize` subcommand) +
+`macaq_dit_model.py` loader shim (trust_remote_code).
 Baseline architecture is verified in [test_dit_pipeline.py](test_dit_pipeline.py).
 
 | Check | Result |
@@ -241,6 +248,105 @@ Baseline architecture is verified in [test_dit_pipeline.py](test_dit_pipeline.py
 | Rotation + MXFP4 quantize | dequant round-trip max abs diff ≈ 0.59 |
 | W4A4 GEMM (`mx.quantized_matmul`) | max abs diff ≈ 0.22–0.24, rel. err ≈ 0.017 vs BF16 |
 | Nibble unpack (`SHIFT_AMT`) | by exponents (0,4,8,…), not powers of two — closed |
+| W4A4 DiT / W4A16 controls (FLUX.2-klein-4B) | 100/100 layers selected; MXFP4 quantize round-trip verified; W4A16 Hadamard/no-Hadamard/rotate controls measured; W4A4 image path experimental, not production |
+
+### W4A4 DiT (image diffusion transformer)
+
+**Status:** Pipeline implemented for W4A4 storage and W4A16/rotate controls.
+`macaq_dit.py` quantizes every DiT linear layer (MXFP4, optional Hadamard) and
+writes merged `model.safetensors` + `config.json`; the loader shim
+`macaq_dit_model.py` provides `MACaQLinearDit` with a `rotate` flag. The W4A4
+image path is experimental, not production.
+
+Pipeline:
+
+```bash
+python macaq_dit.py \
+    --model black-forest-labs/FLUX.2-klein-4B \
+    --calibration data/calibration.txt \
+    --output output/flux2-klein-w4a4-mlx \
+    --calib-tokens 200000 --flips 256 --group-size 32
+```
+
+Verify stored artifacts round-trip through `mx.dequantize`:
+
+```python
+import mlx.core as mx, numpy as np
+W_packed = np.frombuffer(
+    open("output/flux2-klein-w4a4-mlx/transformer_blocks__0__attn__to_q.W_packed","rb").read(), dtype=np.uint32
+)
+W_scales = np.frombuffer(
+    open("output/flux2-klein-w4a4-mlx/transformer_blocks__0__attn__to_q.W_scales","rb").read(), dtype=np.uint8
+)
+reconstructed = mx.dequantize(mx.array(W_packed, dtype=mx.uint32),
+                               mx.array(W_scales, dtype=mx.uint8))
+```
+
+Layer counts for `FLUX.2-klein-4B`: 100 target layers
+(5 × 12 transformer_blocks + 20 single_transformer_blocks, each with
+attention + MLP projections).
+
+### FLUX.2-klein-4B (W4A4-DiT)
+
+**Script:** `macaq_dit.py --model black-forest-labs/FLUX.2-klein-4B --output output/flux2-klein-w4a4-gates`
+
+**Single-run result (W4A4-DiT, full 100 layers, flips=256, group-size=32):**
+
+| Metric | Value |
+|---|---|
+| Layers quantized | 100 |
+| Wall time | ~13 s |
+| Merged output size | 1.958 GB `model.safetensors` (300 tensors); older per-layer file layout ~79 GB |
+| Configuration | W4A4-DiT, flip-refinement on, E2M1 codes + E8M0 block scales |
+
+**Artifacts saved:** `output/flux2-klein-w4a4-gates/`:
+- `macaq.json` — format manifest (format `macaq-dit-w4a4`, version 1, block=32)
+- `config.json` — base config + the `macaq` manifest (new builds; older builds
+  may have per-layer files only)
+- `model.safetensors` — merged `W_packed`/`W_scales`/`pre_scale`/`bias` (300
+  tensors; new builds; older builds may have per-layer files only)
+- `diffusion_pytorch_model.safetensors` — original FP32 weights
+- 100 × (`.W_packed`, `.W_scales`, `.pre_scale`) — per-layer quantised weights
+
+**Note on flip refinement:** The output-space Hessian diagonal `Hd_out = (W²) @ Hdiag`
+was computed for every layer and passed to the flip refiner. This corrected the
+broadcast-shape bug (`Hf @ W.T` fails when `out_dim != in_dim`) by using
+`XTyfp = W * Hf[:, None]` and `g = XTyfp - XTyq` (no transpose).
+
+**Validation:** `test_flux2_quantsmoke.py` was run with the corrected `Catcher`
+import (the MLX `Catcher` collides with the PyTorch model layout, so a pure
+module-name sweep is used instead). A pure PyTorch hook-based Hessian capture
+would be the next step for a full smoke test.
+
+**Next step:** treat W4A16 as the target. If continuing MACaQ, improve the base
+MXFP4 weight quant/calibration for W4A16 (group size, clipping, per-channel
+scales, calibration) to close the ~1.1–1.3 PSNR gap to MLX affine 4-bit; do not
+invest more in Hadamard/flip. Keep W4A4 experimental and pursue it only if the
+runtime forces activation quantization. The 256-flip no-Hadamard build is still
+outstanding; the 0-flip clean pair is the current Hadamard ablation.
+
+### W4A16 target / Hadamard ablation (2026-12-07, experimental)
+
+Measured 10 prompts x 2 seeds / 4 steps / 512x512; one BF16 reference per
+prompt/seed. Full findings:
+[docs/W4A16_HADAMARD_ABLATION.md](docs/W4A16_HADAMARD_ABLATION.md).
+
+| build | PSNR | SSIM | MAE | LPIPS |
+|---|---:|---:|---:|---:|
+| `gates` (W4A4) | 16.6645 ± 3.4375 | 0.6432 ± 0.1393 | 26.0236 ± 11.7265 | 0.2866 ± 0.0888 |
+| `v5_real` (W4A4) | 16.7973 ± 2.6859 | 0.6504 ± 0.1170 | 24.4950 ± 10.1981 | 0.2775 ± 0.0680 |
+| `mlx4bit_w4a16` | **19.1095 ± 2.8725** | **0.7437 ± 0.0906** | **17.3392 ± 6.3207** | **0.2039 ± 0.0616** |
+| `w4a16_had` (256-flip) | 18.0058 ± 2.9281 | 0.7118 ± 0.1043 | 21.2010 ± 10.2874 | 0.2297 ± 0.0727 |
+| `w4a16_had_noflip` | 17.8256 ± 2.2341 | 0.7093 ± 0.0989 | 20.3578 ± 6.1610 | 0.2386 ± 0.0597 |
+| `w4a16_nohad` | 17.9384 ± 2.6493 | 0.7017 ± 0.1069 | 20.1349 ± 5.8190 | 0.2403 ± 0.0675 |
+
+Clean 0-flip Hadamard vs no-Hadamard: **17.8256 vs 17.9384 (11/20)** — a wash.
+256-flip Hadamard vs 0-flip Hadamard: **+0.1802 (11/20)**, mixed MAE/LPIPS.
+W4A16 vs W4A4 gates: **+1.1611 (17/20)**. W4A16 vs MLX affine 4-bit:
+**−1.2839 (7/20)**. The W4A16 is the diffusion target; W4A4 is a runtime
+fallback. The Hadamard/flip is not the lever; the base MXFP4 weight
+quant/calibration is the likely bottleneck. The MACaQ W4A16 remains experimental,
+not a production replacement for MLX affine 4-bit.
 
 ### Files
 
@@ -251,10 +357,11 @@ Baseline architecture is verified in [test_dit_pipeline.py](test_dit_pipeline.py
 | `macaq_model.py` | loader shim + `MACaQLinear` (fused rotate + stock GEMM) |
 | `macaq_flip_kernel.py` | Metal fused flip refinement (research-only) |
 | `macaq_capture.py` | activation capture for Hessian computation |
-| `macaq_dit.py` (new) | W4A4-DiT quantization script |
+| `macaq_dit.py` (new) | W4A4-DiT quantization; W4A16/rotate controls |
 | `macaq_dit_model.py` (new) | DiT loader shim + `MACaQLinearDit` layer |
 | `test_dit_pipeline.py` (new) | DiT pipeline probe (selector + quantize + GEMM verified) |
 | `docs/W4A4_DIT_SPEC.md` (new) | Full W4A4-DiT spec |
+| `docs/W4A16_HADAMARD_ABLATION.md` (new) | W4A16 target + Hadamard/no-Hadamard ablation (experimental) |
 
 ## Background
 
@@ -294,13 +401,43 @@ Baseline architecture is verified in [test_dit_pipeline.py](test_dit_pipeline.py
 ## Files
 
 | Path | Purpose |
-| --- | --- |
+|---|---|
 | `macaq_refine.py` | the refiner |
 | `eval_ppl.py` | WikiText-2 perplexity evaluator |
 | `verify_pack.py` | pack/unpack verification against `mx.dequantize` |
+| `run_dit_w4a4.sh` (new) | Re-runnable W4A4-DiT pipeline script (see below) |
+| `upload_dit.sh` (new) | HuggingFace upload script (uses `huggingface-cli`) |
+| `test_dit_pipeline.py` (new) | DiT pipeline probe (selector + quantize + GEMM verified) |
+| `docs/W4A4_DIT_SPEC.md` (new) | Full W4A4-DiT spec |
+| `docs/W4A16_HADAMARD_ABLATION.md` (new) | W4A16 target + Hadamard/no-Hadamard ablation (experimental) |
+| `docs/W4A4_DIT_GATING.md` (new) | Gate-4 probe strategy for DiT layers |
 | `poc_single_layer.py` | single-layer MACaQ proof-of-concept |
 | `benchmarks/` | MLX MXFP4 kernel, local TPS, and oMLX served TPS benchmarks |
 | `sweeps/` | tuning sweep drivers, raw logs, and `results.md` |
+
+## Uploading to HuggingFace
+
+```bash
+# Set token
+export HF_TOKEN=<your-hf-token>
+
+# Upload the FLUX.2-klein-4B W4A4-DiT checkpoint
+bash scripts/upload_dit.sh \
+  --repo-name hermitdave/FLUX.2-klein-4B-MLX-MACaQ-4.25bpw \
+  --local-dir output/flux2-klein-w4a4-gates \
+  --token "${HF_TOKEN}"
+```
+
+This script:
+1. Creates the HF repo (`hermitdave/<repo-name>`) if not exists (`--repo-type model`)
+2. Uploads all files (safetensors, packed weights, scales, manifest)
+3. Uses `huggingface-cli` (not the Python API) for reliability
+
+Uploaded artifacts are also pushed to `~/Projects/ml/models/` (as per your workflow):
+```bash
+mkdir -p ~/Projects/ml/models/
+cp -r output/flux2-klein-w4a4-gates/* ~/Projects/ml/models/flux2-klein-w4a4-gates/
+```
 
 ## Attribution
 

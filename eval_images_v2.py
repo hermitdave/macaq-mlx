@@ -76,9 +76,15 @@ EXISTING_DIRS = {
     "mlx4bit_w4a16": "output/mlx_compare/mlx4bit_torch/mlx4bit",
 }
 BUILDS = {
-    "gates": ("w4a4", "output/flux2-klein-w4a4-gates"),
-    "v5_real": ("w4a4", "output/v5-real"),
-    "mlx4bit_w4a16": ("mlx4bit", "mlx-community/FLUX.2-Klein-4B-4bit"),
+    "gates": ("w4a4", "output/flux2-klein-w4a4-gates", True),
+    "v5_real": ("w4a4", "output/v5-real", True),
+    "mlx4bit_w4a16": ("mlx4bit", "mlx-community/FLUX.2-Klein-4B-4bit", True),
+    # Internal MACaQ W4A16 controls: same packed weights as gates, but
+    # bf16 activations (no activation quant). The no-Hadamard build is a
+    # separate MXFP4 quantization with rotate=False.
+    "w4a16_had": ("w4a16", "output/flux2-klein-w4a4-gates", True),
+    "w4a16_nohad": ("w4a16", "output/flux2-klein-w4a4-nohad-noflip", False),
+    "w4a16_had_noflip": ("w4a16", "output/flux2-klein-w4a4-had-noflip", True),
 }
 
 
@@ -193,8 +199,9 @@ def main():
         torch.cuda.empty_cache() if torch.cuda.is_available() else None
 
     # 2) Build images (generate only the missing samples for each build).
+    gen_times = {}
     for build in builds:
-        kind, path = BUILDS[build]
+        kind, path, rotate = BUILDS[build]
         missing = [(pid, prompt, seed) for pid, prompt in prompts for seed in seeds
                    if not os.path.exists(build_path(build, pid, seed))]
         if not missing:
@@ -202,9 +209,9 @@ def main():
             continue
         print(f"[{build}] generating {len(missing)} images ...", flush=True)
         pipe = load_pipe()
-        if kind == "w4a4":
-            n = replace_linears(pipe, path)
-            print(f"[{build}] replaced {n} linears", flush=True)
+        if kind in ("w4a4", "w4a16"):
+            n = replace_linears(pipe, path, mode=kind, rotate=rotate)
+            print(f"[{build}] replaced {n} linears (mode={kind}, rotate={rotate})", flush=True)
         elif kind == "mlx4bit":
             state = load_mlx4bit_state(path)
             missing_keys, unexpected = pipe.transformer.load_state_dict(
@@ -219,6 +226,7 @@ def main():
             t0 = time.time()
             img = generate(pipe, prompt, seed, args.steps)
             img.save(build_path(build, pid, seed))
+            gen_times[(build, pid, seed)] = time.time() - t0
             print(f"  [{build}] {pid} s{seed}: {time.time()-t0:.1f}s", flush=True)
         del pipe
         torch.cuda.empty_cache() if torch.cuda.is_available() else None
@@ -237,6 +245,7 @@ def main():
         try:
             row = metric_row(pid, prompt, seed, build)
             row["seconds"] = round(time.time() - t0, 2)
+            row["gen_seconds"] = round(gen_times.get((build, pid, seed), 0.0), 2)
             append_row(row)
             print(f"  [{build}] {pid} s{seed}: "
                   f"PSNR {row['psnr']:.3f} SSIM {row['ssim']:.4f} "
@@ -367,7 +376,8 @@ def main():
     with open(os.path.join(outdir, "summary_by_build.csv"), "w", newline="") as f:
         wr = csv.writer(f)
         wr.writerow(["build", "n", "psnr_mean", "psnr_std", "ssim_mean",
-                    "ssim_std", "mae_mean", "mae_std", "lpips_mean", "lpips_std"])
+                    "ssim_std", "mae_mean", "mae_std", "lpips_mean", "lpips_std",
+                    "gen_seconds_mean"])
         for build in builds:
             rs = by_build.get(build, [])
             if not rs:
@@ -376,12 +386,13 @@ def main():
             for k in ["psnr", "ssim", "mae", "lpips"]:
                 v = np.array([r[k] for r in rs], dtype=np.float64)
                 row += [round(float(v.mean()), 6), round(float(v.std()), 6)]
+            row.append(round(float(np.mean([r.get("gen_seconds", 0.0) for r in rs])), 4))
             wr.writerow(row)
 
     with open(os.path.join(outdir, "summary_by_prompt.csv"), "w", newline="") as f:
         wr = csv.writer(f)
         wr.writerow(["prompt_id", "prompt", "n_seeds", "build", "psnr_mean",
-                    "ssim_mean", "mae_mean", "lpips_mean"])
+                    "ssim_mean", "mae_mean", "lpips_mean", "gen_seconds_mean"])
         for pid, prompt in prompts:
             for build in builds:
                 rs = [r for r in good if r["prompt_id"] == pid and r["build"] == build]
@@ -390,13 +401,12 @@ def main():
                 wr.writerow([pid, prompt, len(rs), build] + [
                     round(float(np.mean([r[k] for r in rs])), 6)
                     for k in ["psnr", "ssim", "mae", "lpips"]
-                ])
+                ] + [round(float(np.mean([r.get("gen_seconds", 0.0) for r in rs])), 4)])
 
     with open(os.path.join(outdir, "summary.txt"), "w") as f:
         f.write("Measurement v2: 10 prompts x 2 seeds = 20 samples/build; "
-                "metrics vs BF16 (PSNR/SSIM/MAE) + LPIPS (VGG).\n")
-        f.write("Builds: gates (W4A4), v5_real (W4A4, real-text Hessians), "
-                "mlx4bit_w4a16 (popular MLX 4-bit, W4A16 upper reference).\n\n")
+                "metrics vs BF16 (PSNR/SSIM/MAE) + LPIPS (VGG), plus generation time.\n")
+        f.write(f"Builds: {', '.join(builds)}.\n\n")
         f.write("Per-build mean +- std:\n")
         for build in builds:
             rs = by_build.get(build, [])
@@ -404,7 +414,8 @@ def main():
                 continue
             f.write(f"  {build}: n={len(rs)} " + " ".join(
                 f"{k}={np.mean([r[k] for r in rs]):.4f}+-{np.std([r[k] for r in rs]):.4f}"
-                for k in ["psnr", "ssim", "mae", "lpips"]) + "\n")
+                for k in ["psnr", "ssim", "mae", "lpips"]) +
+                f" gen_seconds={np.mean([r.get('gen_seconds', 0.0) for r in rs]):.2f}\n")
         f.write("\nPaired v5_real - gates (MAE/LPIPS sign-flipped so "
                 "positive = v5_real better):\n")
         for metric, sign, label in [

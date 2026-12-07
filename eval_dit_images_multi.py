@@ -26,6 +26,7 @@ import mlx.core as mx
 from diffusers import Flux2KleinPipeline as FluxPipeline
 
 import eval_dit_images as ev
+from eval_dit_w4a4_e2e import WeightOnlyLinear
 
 W = H = 512
 GUIDANCE = 3.5
@@ -55,7 +56,7 @@ def load_pipe():
     return pipe
 
 
-def replace_linears(pipe, quant_dir):
+def replace_linears(pipe, quant_dir, mode="w4a4", rotate=True):
     raw = mx.load(os.path.join(quant_dir, "model.safetensors"))
     cfg = json.load(open(os.path.join(quant_dir, "config.json")))["macaq"]
     transformer = pipe.transformer
@@ -63,10 +64,18 @@ def replace_linears(pipe, quant_dir):
         wq = mx.dequantize(raw[f"{name}.W_packed"], raw[f"{name}.W_scales"],
                            group_size=32, bits=4, mode="mxfp4").astype(mx.float32)
         t = raw[f"{name}.pre_scale"].astype(mx.float32)
+        if mode == "w4a16":
+            lin = WeightOnlyLinear(
+                torch.tensor(np.array(wq)).bfloat16(),
+                torch.tensor(np.array(t)).bfloat16(),
+                rotate=rotate,
+            )
+        else:
+            lin = ev.W4A4Linear(torch.tensor(np.array(wq)).bfloat16(),
+                                torch.tensor(np.array(t)).bfloat16())
         ev.set_submodule(
             transformer, name.replace("__", "."),
-            ev.W4A4Linear(torch.tensor(np.array(wq)).bfloat16(),
-                          torch.tensor(np.array(t)).bfloat16()).to(ev.DEV),
+            lin.to(ev.DEV),
         )
     return len(cfg["modules"])
 

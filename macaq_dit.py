@@ -188,18 +188,20 @@ def compute_d1_scale(W, Hdiag, n_tokens, alpha=0.75):
 
 
 def quantize_layer(W, Hdiag, Hd_flip, n_tokens, t=None, flips=256, offsets=(-1, 0, 1),
-                   do_flip=True, group_size=32, fast_mode=False):
+                   do_flip=True, group_size=32, fast_mode=False, rotate=True):
     """Rotate, pre-scale, quantize, optionally refine one linear layer.
 
     Supports fast_mode for debugging: skips FFT-based Hadamard transform.
+    If rotate=False, the identity rotation is used (W/t is quantized directly);
+    this is the clean no-Hadamard control build.
     """
     W = W.astype(mx.float32)
     out_dim, in_dim = W.shape
     if t is not None:
         t = t.astype(mx.float32)
 
-    # Fast mode: identity rotation (identity = no transform)
     if fast_mode:
+        # Debug path: identity rotation, simple 4-bit signed int (not MXFP4).
         Wp = W
     else:
         # Apply D1 pre-scale: W_scaled = W / t (broadcast over output dim)
@@ -207,7 +209,10 @@ def quantize_layer(W, Hdiag, Hd_flip, n_tokens, t=None, flips=256, offsets=(-1, 
             W_scaled = W / t  # t is (in_dim,), broadcasts to (out_dim, in_dim)
         else:
             W_scaled = W
-        Wp = rotate_block(W_scaled)
+        if rotate:
+            Wp = rotate_block(W_scaled)
+        else:
+            Wp = W_scaled
 
     if Hdiag.ndim == 2:
         Hdiag = Hdiag.diagonal(axis1=0, axis2=1)
@@ -271,7 +276,9 @@ def main():
     parser.add_argument("--flips", type=int, default=256, help="Flip-refinement sweeps")
     parser.add_argument("--ridge", type=float, default=1.0, help="Ridge regularization")
     parser.add_argument("--group-size", type=int, default=32, help="Quantization group size")
-    parser.add_argument("--fast-mode", action="store_true", help="Fast mode: skip Hadamard rotation (debug only)")
+    parser.add_argument("--fast-mode", action="store_true", help="Fast mode: debug 4-bit signed int, not the no-Hadamard MXFP4 path")
+    parser.add_argument("--no-rotate", action="store_true",
+                        help="Use the identity rotation (no Hadamard) for a control build")
     parser.add_argument("--debug", action="store_true", help="Debug mode: quantize only first 5 layers")
     args = parser.parse_args()
 
@@ -426,6 +433,7 @@ def main():
         print(f"  DEBUG: Limited to first {debug_layers} layers", flush=True)
     
     specs = {}
+    merged = {}
     t_quant = time.time()
     for key, Hdiag in placeholders.items():
         # resolve the layer name from the module key
@@ -450,9 +458,10 @@ def main():
             W, Hdiag=Hdiag_mlx, Hd_flip=Hd_out.reshape(-1), n_tokens=args.calib_tokens, t=t,
             flips=args.flips, offsets=(-1, 0, 1), do_flip=args.flips > 0,
             group_size=args.group_size, fast_mode=args.fast_mode,
+            rotate=not args.no_rotate,
         )
         specs[key] = {"in": id_, "out": od, "has_t": True,
-                      "block": BLOCK, "rotate": True,
+                      "block": BLOCK, "rotate": not args.no_rotate,
                       "group_size": args.group_size,
                       "activation_precision": "w4a4"}
         # Convert to numpy bytes for saving
@@ -468,18 +477,30 @@ def main():
         # Only save bias if it exists
         if mod.bias is not None:
             (work / f"{key}.bias").write_bytes(mod.bias.data.to(mx.bfloat16).tobytes())
+        merged[f"{key}.W_packed"] = packed
+        merged[f"{key}.W_scales"] = scales
+        merged[f"{key}.pre_scale"] = pre_scale_array.astype(mx.float32)
+        if mod.bias is not None:
+            merged[f"{key}.bias"] = mod.bias.data.to(mx.bfloat16)
         print(f"  {key:70s} packed {packed.shape}", flush=True)
     t0 = time.time()
 
-    # 3. Manifest - copy from working dir to final output
+    # 3. Manifest + merged safetensors + config for the loader/eval.
     print("  Generating manifest...", flush=True)
-    (out / "macaq.json").write_text(json.dumps({
+    manifest = {
         "format": "macaq-dit-w4a4",
         "format_version": 1,
         "block": BLOCK,
         "family": "flux2-klein",
         "modules": specs,
-    }, indent=2) + "\n", encoding="utf-8")
+    }
+    (out / "macaq.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    # Single merged safetensors for the torch/MLX loaders.
+    mx.save_safetensors(str(out / "model.safetensors"), merged)
+    # Base model config + macaq manifest, so the loader/eval can find the modules.
+    base_cfg = json.load(open(bf16_dir / "transformer" / "config.json"))
+    base_cfg["macaq"] = manifest
+    (out / "config.json").write_text(json.dumps(base_cfg, indent=2) + "\n", encoding="utf-8")
     print(f"done: {out} in {time.time()-t0:.1f}s", flush=True)
 
 

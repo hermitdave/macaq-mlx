@@ -74,29 +74,36 @@ def mxfp4_quantize(x, block=32):
 class W4A4ActLinear(torch.nn.Module):
     """True W4A4: quantized activation + dequantized rotated weight."""
 
-    def __init__(self, Wq: torch.Tensor, t: torch.Tensor):
+    def __init__(self, Wq: torch.Tensor, t: torch.Tensor, rotate: bool = True):
         super().__init__()
         self.Wq = torch.nn.Parameter(Wq.float(), requires_grad=False)
         self.t = torch.nn.Parameter(t.float(), requires_grad=False)
+        self.rotate = bool(rotate)
 
     def forward(self, x):
         xt = x * self.t
         b, s, k = xt.shape
-        xr = xt.reshape(b, s, k // 32, 32) @ H32.to(xt.device).T
+        if self.rotate:
+            xr = xt.reshape(b, s, k // 32, 32) @ H32.to(xt.device).T
+        else:
+            xr = xt.reshape(b, s, k)
         xq = mxfp4_quantize(xr)
         return xq.reshape(b, s, k) @ self.Wq.T
 
-
 class WeightOnlyLinear(torch.nn.Module):
-    def __init__(self, Wq: torch.Tensor, t: torch.Tensor):
+    def __init__(self, Wq: torch.Tensor, t: torch.Tensor, rotate: bool = True):
         super().__init__()
         self.Wq = torch.nn.Parameter(Wq.float(), requires_grad=False)
         self.t = torch.nn.Parameter(t.float(), requires_grad=False)
+        self.rotate = bool(rotate)
 
     def forward(self, x):
         xt = x * self.t
         b, s, k = xt.shape
-        xr = xt.reshape(b, s, k // 32, 32) @ H32.to(xt.device).T
+        if self.rotate:
+            xr = xt.reshape(b, s, k // 32, 32) @ H32.to(xt.device).T
+        else:
+            xr = xt.reshape(b, s, k)
         return xr.reshape(b, s, k) @ self.Wq.T
 
 

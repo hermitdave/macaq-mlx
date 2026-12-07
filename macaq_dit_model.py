@@ -119,12 +119,15 @@ class MACaQLinearDit(nn.Module):
     Hadamard rotation -> MXFP4 quant (on-the-fly) -> mx.quantized_matmul -> bias.
     Weights are stored pre-rotated (W' = (W / t) B), so the online B cancels the
     stored B exactly and gives y = (B (x t)) @ (W' ^T) = ((x t) B) @ W^T.
+    If rotate=False (no-Hadamard control build), W' = W / t and the online B
+    is skipped.
     """
 
-    def __init__(self, input_dims, output_dims, has_bias=True):
+    def __init__(self, input_dims, output_dims, has_bias=True, rotate=True):
         super().__init__()
         self.input_dims = input_dims
         self.output_dims = output_dims
+        self.rotate = bool(rotate)
         self.weight = mx.zeros((output_dims, input_dims // BLOCK), dtype=mx.uint32)
         self.scales = mx.zeros((output_dims, input_dims // BLOCK), dtype=mx.uint8)
         self.pre_scale = mx.ones((input_dims,), dtype=mx.bfloat16)
@@ -136,25 +139,27 @@ class MACaQLinearDit(nn.Module):
         self.freeze()
 
     def __call__(self, x):
-        # Pre-scale + online rotation of activations
         xt = x * self.pre_scale.astype(x.dtype)
-        shape = x.shape
-        k = shape[-1]
-        # fused_rotate applies t internally, so pass the raw activation.
-        # (Passing xt here would apply the D1 scale twice.)
-        if not _kernel_failed:
-            try:
-                xr = fused_rotate(x, self.pre_scale)
-            except Exception:
-                xr = None
-            if xr is None:
+        if not self.rotate:
+            xr = xt
+        else:
+            shape = x.shape
+            k = shape[-1]
+            # fused_rotate applies t internally, so pass the raw activation.
+            # (Passing xt here would apply the D1 scale twice.)
+            if not _kernel_failed:
+                try:
+                    xr = fused_rotate(x, self.pre_scale)
+                except Exception:
+                    xr = None
+                if xr is None:
+                    xr = mx.hadamard_transform(
+                        xt.reshape(*shape[:-1], k // BLOCK, BLOCK)
+                    ).reshape(shape)
+            else:
                 xr = mx.hadamard_transform(
                     xt.reshape(*shape[:-1], k // BLOCK, BLOCK)
                 ).reshape(shape)
-        else:
-            xr = mx.hadamard_transform(
-                xt.reshape(*shape[:-1], k // BLOCK, BLOCK)
-            ).reshape(shape)
         return mx.quantized_matmul(
             xr,
             self.weight,
@@ -193,6 +198,8 @@ def load_transformer(config):
         mod = mods.get(pt_path)
         if not isinstance(mod, nn.Linear):
             raise ValueError(f"MACaQ DiT module {pt_path} (manifest: {path}) is not a Linear")
-        ml = MACaQLinearDit(spec["in"], spec["out"], has_bias=bool(spec.get("bias", True)))
+        ml = MACaQLinearDit(spec["in"], spec["out"],
+                           has_bias=bool(spec.get("bias", True)),
+                           rotate=bool(spec.get("rotate", True)))
         setattr(model, pt_path, ml)
     return model
