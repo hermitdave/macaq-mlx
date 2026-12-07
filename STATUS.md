@@ -161,6 +161,33 @@ Artifacts: `eval_mlx4bit_torch.py`,
 comparison sheets. The script reuses the existing `eval_dit_images.py`
 path; it downloads only the `transformer/*` safetensors from the HF repo.
 
+### Measurement v2: 10 prompts x 2 seeds (2026-12-07)
+
+`eval_images_v2.py` generated 20 samples/build (10 prompts x seeds 42/43),
+with the same BF16 reference per prompt/seed, and measured PSNR/SSIM/MAE +
+LPIPS (VGG) for gates (W4A4), v5_real (W4A4, real-text Hessians), and the
+popular MLX 4-bit W4A16 baseline. 5-panel sheets are in
+`output/measurement_v2/compare/`; the raw rows are `summary.jsonl`.
+
+| build | n | PSNR | SSIM | MAE | LPIPS |
+|---|---|---|---|---|---|
+| gates | 20 | 16.6645+-3.4375 | 0.6432+-0.1393 | 26.0236+-11.7265 | 0.2866+-0.0888 |
+| v5_real | 20 | 16.7973+-2.6859 | 0.6504+-0.1170 | 24.4950+-10.1981 | 0.2775+-0.0680 |
+| mlx4bit_w4a16 | 20 | 19.1095+-2.8725 | 0.7437+-0.0906 | 17.3392+-6.3207 | 0.2039+-0.0616 |
+
+Paired v5_real - gates: PSNR +0.1328+-1.5363 (12/20 wins), SSIM
++0.0072+-0.0579 (11/20), MAE +1.5286+-4.9416 sign-flipped (9/20),
+LPIPS +0.0091+-0.0541 (13/20). The W4A4 builds are close and the
+per-prompt spread is large; v5_real is a small, noisy mean win over gates.
+The MLX W4A16 is the strong upper reference: +2.3122/+0.0933/-7.1558/-0.0736
+vs v5_real and +2.4450/+0.1005/-8.6844/-0.0827 vs gates (PSNR/SSIM/MAE/LPIPS).
+The W4A16 is a different, easier scheme (weight-only 4-bit), not a same-scheme
+W4A4 rival; it shows the W4A4 budget costs real fidelity.
+
+Per-prompt means: `summary_by_prompt.csv`; full per-sample rows:
+`paired_diffs.csv` / `summary.jsonl`. The 5-prompt `output/multi_prompt/run1`
+numbers are superseded by this 20-sample table for the build comparison.
+
 ### True W4A4 measurement (fixed torch quantizer)
 
 - `eval_dit_w4a4_e2e.py` builds `W4A4ActLinear` (dequant W' + MXFP4 activation) and
@@ -175,6 +202,40 @@ path; it downloads only the `transformer/*` safetensors from the HF repo.
   100-layer pass — the per-element quantize/dequantize is unfused on MPS
   (~10 elementwise kernels per layer). This is a correctness measurement, not a
   throughput benchmark; the MLX shim is the production path.
+
+### Real-activation per-block decomposition (2026-12-07)
+
+`layerwise_w4a4_real.py` captures the last diffusion step's block inputs from
+the BF16 pipeline for 02_fox_snow / 03_library / 04_astronaut_horse, then for
+each of the 25 blocks and each build (gates / v5_real) replaces that block's
+quantized linears with true W4A4, weight-only, or activation-only. 450 rows
+(3 prompts x 2 builds x 25 blocks x 3 variants); `layerwise_by_block.csv` and
+`layerwise_w4a4_real.jsonl`.
+
+The A-only variant must put the BF16 weight into the MACaQ rotated basis
+before quantizing the activation; the first version passed the original-basis
+W and produced meaningless >90% A-only values. Corrected top blocks:
+
+| build | block | W4A4 | W-only | A-only | dom |
+|---|---|---|---|---|---|
+| gates | transformer_blocks04 | 9.40% | 6.97% | 3.61% | weight |
+| gates | transformer_blocks03 | 7.83 | 5.63 | 5.35 | weight |
+| gates | transformer_blocks02 | 3.75 | 2.56 | 2.41 | weight |
+| gates | single_transformer_blocks19 | 2.87 | 1.57 | 2.11 | activation |
+| gates | single_transformer_blocks18 | 2.86 | 2.04 | 2.03 | weight |
+| v5_real | transformer_blocks04 | 13.01 | 7.09 | 7.17 | activation |
+| v5_real | transformer_blocks03 | 6.21 | 4.12 | 3.93 | weight |
+| v5_real | transformer_blocks02 | 3.49 | 2.40 | 2.15 | weight |
+| v5_real | transformer_blocks00 | 3.24 | 2.23 | 1.44 | weight |
+| v5_real | single_transformer_blocks18 | 2.88 | 2.06 | 2.04 | weight |
+
+The weight-only term dominates most blocks; activation quant is a secondary
+increment. The real-text v5_real Hessians help blocks 03/02/19 but hurt
+block04/00; block04 is the most sensitive (9.40% gates vs 13.01% v5_real).
+This is consistent with the small/noisy v5_real-vs-gates image difference and
+says the next fix should target the weight refinement / sensitive blocks, not
+only activation quantization. The per-block script is reusable; the A-only
+basis fix is in `make_variant`.
 
 ## Bugs fixed this session (commit e8096aa)
 
@@ -230,21 +291,26 @@ compare sheets are committed).
 ## Still open
 
 1. Real-text calibration, the single-prompt eval, the 5-prompt multi-prompt
-   eval, and the popular MLX 4-bit baseline are **done**. Global multi-prompt
-   metrics slightly favor v5-real (+0.238 PSNR / +0.0051 SSIM / -1.068 MAE),
-   but the per-prompt spread is large and the visual check does not show a
-   clear perceptual win (02/04 composition favors gates; 03 both favor gates).
-   The synthetic metric still favors gates (35.43 vs 37.41). The popular MLX
-   4-bit (W4A16) beats v5-real (W4A4) on the 5-prompt mean (+1.116 PSNR /
-   +0.0641 SSIM / -3.718 MAE; 3/5 PSNR, 5/5 SSIM, 4/5 MAE), but the schemes
-   are not matched. Remaining: a same-scheme W4A4 MLX baseline (or a W4A4
-   sweep) and a larger sweep with a perceptual metric and more seeds for a
-   definitive call.
+   eval, the popular MLX 4-bit baseline, the 10-prompt x 2-seed v2 measurement
+   with LPIPS, and the real-activation per-block decomposition are **done**.
+   v2 means (PSNR/SSIM/MAE/LPIPS): gates 16.6645/0.6432/26.02/0.2866,
+   v5_real 16.7973/0.6504/24.50/0.2775, MLX W4A16 19.1095/0.7437/17.34/0.2039
+   (n=20 each). v5_real - gates: +0.1328 PSNR (12/20), +0.0072 SSIM (11/20),
+   +1.5286 MAE sign-flipped (9/20), +0.0091 LPIPS (13/20) — small and noisy.
+   The MLX W4A16 is the strong upper reference (+2.312/+0.0933/-7.156/-0.0736
+   vs v5_real). Per-block: the weight-only term dominates most blocks; v5_real
+   is mixed (helps 03/02/19, hurts 04/00); block04 is the most sensitive
+   (9.40% gates vs 13.01% v5_real). The synthetic metric still favors gates
+   (35.43 vs 37.41). Remaining: a same-scheme W4A4 MLX baseline (or a W4A4
+   sweep), a targeted weight-refinement test for blocks 04/00, and a larger
+   per-block prompt/seed sweep for a definitive call.
 2. End-to-end mlx-lm/oMLX load of the DiT shim (single-layer fix validated only).
 3. README still has stale pre-fix numbers; update with the 11.78 / 24.20 / 35.43 figures.
 4. Follow-up on the MLX text-model w4a4 activation path (guard test showed w4a4 == w4a16
    on a synthetic bf16 input; the DiT path is validated, the text path is not).
-5. Image-level result is one prompt/seed/4 steps; a small sweep would firm it up.
+5. The v2 image result is 10 prompts x 2 seeds / 4 steps with LPIPS; the
+   per-block diagnostic is 3 prompts / 1 seed / 25 blocks. A larger per-block
+   prompt/seed sweep would firm up the block rankings.
 
 ## Session handoff / plan
 
