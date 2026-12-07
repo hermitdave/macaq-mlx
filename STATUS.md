@@ -47,12 +47,30 @@ a rebuilt build (`v5-real`), keeping the gates build as the measured reference.
   so the packing is sound; the regression is a calibration/input mismatch: the
   real Hessians are optimized for real-text activations, while the e2e eval uses a
   fixed synthetic latent/text embedding.
+- Real-image eval (same prompt / seed 42 / 4 steps / 512x512; the torch path works,
+  no shim needed). The BF16 references are bit-identical (PSNR 168 dB / MAE 0), so
+  the comparison is apples-to-apples:
+
+| build | PSNR / SSIM / MAE |
+|---|---|
+| gates (placeholder Hessians) | **17.2114 / 0.624214 / 21.8179** |
+| v5-real (real-text Hessians) | 17.0373 / 0.624334 / 22.2843 |
+
+  The difference is mixed by region: v5-real is better on the distant left-center
+  tower (PSNR 19.73 vs 18.64; MAE 16.46 vs 18.35), while gates is better on the
+  foreground P-sign region (15.10 vs 14.90; 29.08 vs 29.30). Both lose the blue
+  "P" cap. A 4-panel check (`output/e2e_compare_4panel_seed42.png`) shows gates
+  preserves the foreground sign's proportions/colors better but amplifies a large
+  centered tower; v5-real keeps the horizon low/hazy with a faint right-shifted
+  spire (closer to the BF16 skyline). The single-prompt result is mixed and within
+  noise; it is not a clear win for the real Hessian.
 - Decision: keep `output/flux2-klein-w4a4-gates` as the valid measured build and
   `output/v5-real` as the real-text calibrated alternative. Do not overwrite the
-  gates. The real-image eval is the fair test of the real Hessian, and it is blocked
-  by the DiT shim / pipeline (`No DiT layers found`), not by this calibration.
-- The full Hessian is complete; further tuning against the synthetic metric would
-  overfit the eval input, so the gates build stays as the reference.
+  gates. The real Hessian is not a measured improvement on either the synthetic or
+  the single-prompt real-image metric; the gates build stays the reference.
+- Remaining: a multi-prompt / multi-seed sweep would firm up the image-level result
+  (one prompt/seed is not enough); the real-text build is still a legitimate
+  alternative for real prompts, just not a measured improvement.
 
 ### True W4A4 measurement (fixed torch quantizer)
 
@@ -112,16 +130,17 @@ a rebuilt build (`v5-real`), keeping the gates build as the measured reference.
 - `09a36d8` feat(hessian): real-text calibration cache and --hessian-cache path
 
 Still uncommitted: `README.md`, `eval_ppl.py`, `build_qwen4_student.py`,
-`macaq_refine_stream_qwen4.py`, `poc/`, `scratch_archive/`, and the build
+`macaq_refine_stream_qwen4.py`, `poc/`, `scratch_archive/`, the build
 directories under `output/` (the 1.94 MB real-calib npz is committed; the
-3.92 GB builds are not).
+3.92 GB builds are not), and `output/e2e_compare_4panel_seed42.png`.
 
 ## Still open
 
-1. Real-text calibration is **done** (200k tokens, 100 layers, `output/v5-real`);
-   the synthetic metric regresses (37.41 vs 35.43) because the e2e input is synthetic.
-   Remaining: real-image eval of v5-real (blocked by the DiT shim / `No DiT layers
-   found`), then decide whether the real-image result justifies using v5-real.
+1. Real-text calibration and the single-prompt real-image eval are **done**. The
+   synthetic metric regresses (37.41 vs 35.43); the real-image result is mixed
+   (gates better on full-frame PSNR/MAE, v5-real better on the distant tower), with
+   no clear win. Remaining: a multi-prompt / multi-seed sweep to firm up the image
+   result, then decide whether v5-real is worth keeping as the real-text build.
 2. End-to-end mlx-lm/oMLX load of the DiT shim (single-layer fix validated only).
 3. README still has stale pre-fix numbers; update with the 11.78 / 24.20 / 35.43 figures.
 4. Follow-up on the MLX text-model w4a4 activation path (guard test showed w4a4 == w4a16

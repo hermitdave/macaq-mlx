@@ -6,7 +6,7 @@ replaced with torch modules that reproduce the MACaQ W4A4 forward:
     y = dequant(W') @ dequant(MXFP4(B (x * t)))   # E2M1/E8M0, block 32
 Text encoders and VAE stay BF16. Same prompt/seed/steps for both.
 
-Usage: python3 eval_dit_images.py [prompt] [seed] [steps]
+Usage: python3 eval_dit_images.py [prompt] [seed] [steps] [quant_dir]
 """
 import os
 import sys
@@ -26,6 +26,7 @@ prompt = sys.argv[1] if len(sys.argv) > 1 else (
     "cyberpunk aesthetic, highly detailed")
 seed = int(sys.argv[2]) if len(sys.argv) > 2 else 42
 steps = int(sys.argv[3]) if len(sys.argv) > 3 else 6
+quant_dir = sys.argv[4] if len(sys.argv) > 4 else BASE
 W = H = 512
 GUIDANCE = 3.5
 
@@ -104,6 +105,7 @@ def ssim_torch(a, b, win=11, sigma=1.5):
 
 
 def main():
+    print(f"quant dir: {quant_dir}")
     print("loading pipeline ...")
     pipe = FluxPipeline.from_pretrained(MODEL_ID, torch_dtype=torch.bfloat16,
                                        local_files_only=True).to(DEV)
@@ -114,7 +116,7 @@ def main():
         g = torch.Generator(device=DEV).manual_seed(seed)
         img = pipe(prompt=prompt, height=H, width=W, num_inference_steps=steps,
                    guidance_scale=GUIDANCE, generator=g).images[0]
-        path = os.path.join(BASE, f"e2e_{tag}_seed{seed}.png")
+        path = os.path.join(quant_dir, f"e2e_{tag}_seed{seed}.png")
         img.save(path)
         return path, img
 
@@ -122,8 +124,8 @@ def main():
     bf_path, bf_img = generate("bf16")
 
     print("loading quantized weights ...")
-    raw = mx.load(os.path.join(BASE, "model.safetensors"))
-    cfg = json.load(open(os.path.join(BASE, "config.json")))["macaq"]
+    raw = mx.load(os.path.join(quant_dir, "model.safetensors"))
+    cfg = json.load(open(os.path.join(quant_dir, "config.json")))["macaq"]
     transformer = pipe.transformer
     n = 0
     for name, spec in cfg["modules"].items():
@@ -166,7 +168,7 @@ def main():
         font = ImageFont.load_default()
     d.text((10, 8), "BF16", fill="white", font=font)
     d.text((W + 30, 8), "W4A4 (true, activation-quantized)", fill="white", font=font)
-    comp_path = os.path.join(BASE, f"e2e_compare_seed{seed}.png")
+    comp_path = os.path.join(quant_dir, f"e2e_compare_seed{seed}.png")
     comp.save(comp_path)
     print(f"  compare: {comp_path}")
 
