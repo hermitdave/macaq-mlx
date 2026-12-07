@@ -279,7 +279,8 @@ basis fix is in `make_variant`.
 - `56b7b3c` test(dit): true W4A4 end-to-end eval and image comparison
 - `09a36d8` feat(hessian): real-text calibration cache and --hessian-cache path
 - `e494cfa` test(images): add 5-prompt multi-prompt eval and record results
-- `7b609a1` test(images): add popular MLX 4-bit baseline comparison
+- `7b609a1` test(images): add popular MLX 4-bit baseline
+- `b594370` test(images): 10-prompt x 2-seed v2 measurement with LPIPS; add real-activation per-block W4A4 decomposition comparison
 
 Still uncommitted: `README.md`, `eval_ppl.py`, `build_qwen4_student.py`,
 `macaq_refine_stream_qwen4.py`, `poc/`, `scratch_archive/`, the build
