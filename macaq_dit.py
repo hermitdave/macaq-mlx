@@ -266,6 +266,8 @@ def main():
     parser.add_argument("--quant-dir", required=True, help="Quantization working directory (e.g. models/<model>/quants/)")
     parser.add_argument("--output", required=True, help="Final output directory (root-level, e.g. output/flux2-klein-w4a4-gates)")
     parser.add_argument("--calib-tokens", type=int, default=200000, help="Number of calibration tokens")
+    parser.add_argument("--hessian-cache", default=None,
+                        help="Use a precomputed hessian_diags.npz instead of capturing from activations")
     parser.add_argument("--flips", type=int, default=256, help="Flip-refinement sweeps")
     parser.add_argument("--ridge", type=float, default=1.0, help="Ridge regularization")
     parser.add_argument("--group-size", type=int, default=32, help="Quantization group size")
@@ -339,57 +341,63 @@ def main():
     # ---------------------------------------------------------------
     print("\n=== Step: Calibration (capturing Hessian diagonals) ===", flush=True)
     
-    # Load calibration prompts
-    with open(args.calibration) as f:
-        prompts = [line.strip() for line in f if line.strip()]
-    print(f"  Loaded {len(prompts)} calibration prompts", flush=True)
+    if args.hessian_cache:
+        print(f"Loading Hessians from {args.hessian_cache}", flush=True)
+        with np.load(args.hessian_cache) as z:
+            hessian_diags = {k: z[k] for k in z.files}
+        print(f"  Loaded {len(hessian_diags)} Hessian diagonals", flush=True)
+    else:
+        # Load calibration prompts
+        with open(args.calibration) as f:
+            prompts = [line.strip() for line in f if line.strip()]
+        print(f"  Loaded {len(prompts)} calibration prompts", flush=True)
 
-    # Build calibration data batches for FLUX.2-klein
-    from transformers import AutoTokenizer
-    tokenizer = AutoTokenizer.from_pretrained("gpt2")
-    tokenizer.pad_token = tokenizer.eos_token
-    seq_len = 128
-    batch_size = 4  # Increased from 1 for speed
+        # Build calibration data batches for FLUX.2-klein
+        from transformers import AutoTokenizer
+        tokenizer = AutoTokenizer.from_pretrained("gpt2")
+        tokenizer.pad_token = tokenizer.eos_token
+        seq_len = 128
+        batch_size = 4  # Increased from 1 for speed
     
-    # Prepare all prompt embeddings first.
-    # Build the embedding matrix once: allocating a fresh 50257x7680 matrix
-    # per prompt made calibration allocate ~1.5 GB per prompt.
-    emb_matrix = torch.randn(50257, 7680)
-    prompt_embeddings = []
-    for prompt in prompts[:args.calib_tokens // seq_len]:
-        ids = tokenizer.encode(prompt)[:seq_len]
-        ids = ids + [tokenizer.pad_token_id] * (seq_len - len(ids))
-        enc_ids = torch.tensor([ids[:8]], dtype=torch.long)
-        enc_emb = torch.nn.functional.embedding(enc_ids, emb_matrix)
-        prompt_embeddings.append(enc_emb)
+        # Prepare all prompt embeddings first.
+        # Build the embedding matrix once: allocating a fresh 50257x7680 matrix
+        # per prompt made calibration allocate ~1.5 GB per prompt.
+        emb_matrix = torch.randn(50257, 7680)
+        prompt_embeddings = []
+        for prompt in prompts[:args.calib_tokens // seq_len]:
+            ids = tokenizer.encode(prompt)[:seq_len]
+            ids = ids + [tokenizer.pad_token_id] * (seq_len - len(ids))
+            enc_ids = torch.tensor([ids[:8]], dtype=torch.long)
+            enc_emb = torch.nn.functional.embedding(enc_ids, emb_matrix)
+            prompt_embeddings.append(enc_emb)
     
-    # Build calibration batches with batch_size > 1
-    calibration_batches = []
-    for i in range(0, len(prompt_embeddings), batch_size):
-        batch_embs = prompt_embeddings[i:i+batch_size]
-        # Stack embeddings
-        enc_emb = torch.cat(batch_embs, dim=0)
-        actual_bs = enc_emb.shape[0]
+        # Build calibration batches with batch_size > 1
+        calibration_batches = []
+        for i in range(0, len(prompt_embeddings), batch_size):
+            batch_embs = prompt_embeddings[i:i+batch_size]
+            # Stack embeddings
+            enc_emb = torch.cat(batch_embs, dim=0)
+            actual_bs = enc_emb.shape[0]
         
-        x_latent = torch.randn(actual_bs, seq_len, 128, dtype=torch.float32)
-        t = torch.zeros(actual_bs, dtype=torch.float32)
-        img_ids = torch.randint(0, 3, (actual_bs, seq_len, 4), dtype=torch.long)
-        txt_ids = torch.randint(0, 3, (actual_bs, 8, 4), dtype=torch.long)
+            x_latent = torch.randn(actual_bs, seq_len, 128, dtype=torch.float32)
+            t = torch.zeros(actual_bs, dtype=torch.float32)
+            img_ids = torch.randint(0, 3, (actual_bs, seq_len, 4), dtype=torch.long)
+            txt_ids = torch.randint(0, 3, (actual_bs, 8, 4), dtype=torch.long)
         
-        calibration_batches.append({
-            "hidden_states": x_latent,
-            "encoder_hidden_states": enc_emb,
-            "timestep": t,
-            "img_ids": img_ids,
-            "txt_ids": txt_ids,
-        })
+            calibration_batches.append({
+                "hidden_states": x_latent,
+                "encoder_hidden_states": enc_emb,
+                "timestep": t,
+                "img_ids": img_ids,
+                "txt_ids": txt_ids,
+            })
     
-    print(f"  Prepared {len(calibration_batches)} calibration batches (batch_size={batch_size})", flush=True)
+        print(f"  Prepared {len(calibration_batches)} calibration batches (batch_size={batch_size})", flush=True)
 
-    # Capture diagonal Hessians with MPS + caching
-    device = "mps" if torch.backends.mps.is_available() else "cpu"
-    cache_dir = str(Path(args.quant_dir) / "hessian_cache")
-    hessian_diags = capture_hessian_diagonals(model_pt, layers, calibration_batches, device, cache_dir)
+        # Capture diagonal Hessians with MPS + caching
+        device = "mps" if torch.backends.mps.is_available() else "cpu"
+        cache_dir = str(Path(args.quant_dir) / "hessian_cache")
+        hessian_diags = capture_hessian_diagonals(model_pt, layers, calibration_batches, device, cache_dir)
 
     # Convert Hessian diagonals to MLX format (matching layer keys)
     placeholders = {}

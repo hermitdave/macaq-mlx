@@ -75,7 +75,21 @@ def pack_mxfp4(sidx, log2s):
     # Handle scalar log2s (debug fallback)
     if not hasattr(log2s, 'ndim'):
         log2s = mx.array(log2s, dtype=mx.float32)
-    
+
+    # Flatten lead dims (e.g. stacked MoE experts (E, out, in)) so the 2D
+    # packing below serves switch linears too; shapes are restored on return.
+    _orig_shape = sidx.shape
+    if len(_orig_shape) > 2:
+        sidx = sidx.reshape(-1, _orig_shape[-1])
+        if getattr(log2s, "ndim", 0) >= 2:
+            log2s = log2s.reshape(sidx.shape[0], -1)
+
+    def _restore(packed, scales):
+        if len(_orig_shape) > 2:
+            packed = packed.reshape(*_orig_shape[:-2], _orig_shape[-2], -1)
+            scales = scales.reshape(*_orig_shape[:-2], _orig_shape[-2], -1)
+        return packed, scales
+
     out_dim, in_dim = sidx.shape
     nblk = in_dim // 32
     
@@ -86,7 +100,7 @@ def pack_mxfp4(sidx, log2s):
         nib = mx.where(sidx >= 7, sidx - 7, 15 - sidx).astype(mx.uint32)
         packed = mx.sum(mx.unflatten(nib, -1, (-1, 8)) * SHIFTS, axis=-1)
         scales = (log2s + 127).astype(mx.uint8)
-        return packed, scales
+        return _restore(packed, scales)
     
     # Legacy per-row scales: broadcast to per-block
     if log2s.ndim == 0:
@@ -99,7 +113,7 @@ def pack_mxfp4(sidx, log2s):
     nib = mx.where(sidx >= 7, sidx - 7, 15 - sidx).astype(mx.uint32)
     packed = mx.sum(mx.unflatten(nib, -1, (-1, 8)) * SHIFTS, axis=-1)
     scales = (log2s + 127).astype(mx.uint8)
-    return packed, scales
+    return _restore(packed, scales)
 
 
 def scale_elem(log2s, in_d):
@@ -294,6 +308,59 @@ def flip_refine_mse(sidx, log2s, W, n_iters):
         if int(n_imp) == 0:
             break
     return sidx, sweeps
+
+
+def flip_refine_diag(sidx, log2s, W, Hd, n_iters):
+    """Greedy coordinate descent on E2M1 codes under a diagonal Hessian.
+
+    Objective per row: sum_j Hd[j] * (W - What)^2_j. Hd is the activation
+    diagonal (imatrix / captured Hdiag), normalized by the caller. With
+    Hd == 1 this is identical to flip_refine_mse. Rows are independent, so
+    callers may flatten leading dims (e.g. experts) into the row axis.
+    """
+    out_d, in_d = sidx.shape
+    se = scale_elem(log2s, in_d)
+    What = mx.take(SG, sidx) * se
+    Hd_b = Hd.reshape(1, in_d)
+    rows = mx.arange(out_d)
+
+    @mx.compile
+    def sweep(sidx, What):
+        g = (W - What) * Hd_b
+        up_ok = sidx < 14
+        c_up = (mx.take(SG, mx.where(up_ok, sidx + 1, sidx)) - mx.take(SG, sidx)) * se
+        dl_up = mx.where(up_ok, Hd_b * c_up * c_up - 2 * c_up * g, INF)
+        dn_ok = sidx > 0
+        c_dn = (mx.take(SG, mx.where(dn_ok, sidx - 1, sidx)) - mx.take(SG, sidx)) * se
+        dl_dn = mx.where(dn_ok, Hd_b * c_dn * c_dn - 2 * c_dn * g, INF)
+        up_better = dl_up <= dl_dn
+        dl = mx.where(up_better, dl_up, dl_dn)
+        best_dL = mx.min(dl, axis=1)
+        best_j = mx.argmin(dl, axis=1).astype(mx.int32)
+        improving = best_dL < -1e-12
+        ub = mx.take_along_axis(up_better, best_j[:, None], axis=1)[:, 0]
+        c_sel = mx.where(ub,
+                         mx.take_along_axis(c_up, best_j[:, None], axis=1)[:, 0],
+                         mx.take_along_axis(c_dn, best_j[:, None], axis=1)[:, 0])
+        c_sel = mx.where(improving, c_sel, 0.0)
+        delta = mx.where(ub, 1, -1).astype(mx.int32) * improving.astype(mx.int32)
+        sidx = sidx.at[rows, best_j].add(delta)
+        What = What.at[rows, best_j].add(c_sel)
+        return sidx, What, mx.sum(improving.astype(mx.int32))
+
+    sweeps = 0
+    for _ in range(n_iters):
+        sidx, What, n_imp = sweep(sidx, What)
+        sweeps += 1
+        if int(n_imp) == 0:
+            break
+    return sidx, sweeps
+
+
+def weight_mse_diag(W, sidx, log2s, Hd):
+    """Diagonal-Hessian objective: sum_j Hd[j] * (W - dequant)^2 summed."""
+    R = W - dequant(sidx, log2s, W.shape[-1])
+    return float(mx.sum(R * R * Hd.reshape(1, -1)))
 
 
 def weight_mse(W, sidx, log2s):

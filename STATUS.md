@@ -23,6 +23,37 @@ Note: the 24.20% is *weight-only* error. The true W4A4 runtime also quantizes ac
 that is what `eval_dit_w4a4_e2e.py` measures. It is not an image-quality number —
 the input is a synthetic latent/text embedding, not a real prompt.
 
+### Real-text Hessian calibration (full, 2026-12-07)
+
+The placeholder random-embedding Hessians have been replaced by a real-text cache and
+a rebuilt build (`v5-real`), keeping the gates build as the measured reference.
+
+- Generated `output/real-calib/hessian_diags.npz` from **1562 real prompts**
+  (200,000 tokens, text_len 128, batch 4, 391 batches; 274 s capture) with the Qwen3
+  text encoder/tokenizer from the BF16 snapshot. 100/100 DiT layer diagonals, all finite.
+- Built `output/v5-real/` with `--hessian-cache output/real-calib/hessian_diags.npz`:
+  100/100 layers, 300 tensors, `model.safetensors` 1.958 GB, `config.json` with the
+  macaq metadata merged; per-layer `.W_packed`/`.W_scales`/`.pre_scale` + `macaq.json`.
+- Same fixed synthetic input as the gates build:
+
+| build | true W4A4 (rel L2 / cosine / SNR) | weight-only (rel L2 / cosine / SNR) |
+|---|---|---|
+| gates (placeholder Hessians) | **35.43% / 0.9427 / 9.01 dB** | 24.20% / 0.9725 / 12.32 dB |
+| v5-real (real-text Hessians) | 37.41% / 0.9309 / 8.54 dB | 24.85% / 0.9692 / 12.09 dB |
+
+- The real-text Hessian D1 pre-scale is ~0.55x the gates' value
+  (`transformer_blocks__0__attn__to_q` mean 0.0689 vs 0.1231; `...ff__linear_in`
+  0.1063 vs 0.1891). The rotation check is unchanged (0.11-0.13 in both builds),
+  so the packing is sound; the regression is a calibration/input mismatch: the
+  real Hessians are optimized for real-text activations, while the e2e eval uses a
+  fixed synthetic latent/text embedding.
+- Decision: keep `output/flux2-klein-w4a4-gates` as the valid measured build and
+  `output/v5-real` as the real-text calibrated alternative. Do not overwrite the
+  gates. The real-image eval is the fair test of the real Hessian, and it is blocked
+  by the DiT shim / pipeline (`No DiT layers found`), not by this calibration.
+- The full Hessian is complete; further tuning against the synthetic metric would
+  overfit the eval input, so the gates build stays as the reference.
+
 ### True W4A4 measurement (fixed torch quantizer)
 
 - `eval_dit_w4a4_e2e.py` builds `W4A4ActLinear` (dequant W' + MXFP4 activation) and
@@ -83,9 +114,10 @@ Still untracked: `README.md` (stale pre-fix numbers), scratch/debug scripts, `ou
 
 ## Still open
 
-1. Real text-encoder calibration (current Hessians come from the placeholder random
-   embedding matrix), then re-quantize and re-measure — this is the main lever for the
-   35.43% / 17.2 dB image result.
+1. Real-text calibration is **done** (200k tokens, 100 layers, `output/v5-real`);
+   the synthetic metric regresses (37.41 vs 35.43) because the e2e input is synthetic.
+   Remaining: real-image eval of v5-real (blocked by the DiT shim / `No DiT layers
+   found`), then decide whether the real-image result justifies using v5-real.
 2. End-to-end mlx-lm/oMLX load of the DiT shim (single-layer fix validated only).
 3. README still has stale pre-fix numbers; update with the 11.78 / 24.20 / 35.43 figures.
 4. Follow-up on the MLX text-model w4a4 activation path (guard test showed w4a4 == w4a16
@@ -94,14 +126,16 @@ Still untracked: `README.md` (stale pre-fix numbers), scratch/debug scripts, `ou
 
 ## Session handoff / plan
 
-- Next step is the real text-encoder calibration; see `PLAN.md` for the full
-  pilot -> full re-run -> validation -> re-measure plan.
-- Current valid build: `output/flux2-klein-w4a4-gates` (3.92 GB).
+- Real-text calibration is done: `output/real-calib/hessian_diags.npz` (200k tokens,
+  100 layers, 1.94 MB) and `output/v5-real` (100/100 layers, 1.958 GB
+  `model.safetensors`). See the section above for the result and the keep/use decision.
+- Current valid measured build: `output/flux2-klein-w4a4-gates` (3.92 GB).
+  Real-text alternative: `output/v5-real` (3.92 GB).
   Broken superseded build: `...-gates-broken-20261203` (13.63 GB, do not use).
   MLX variant: `...-w4a4-mlx` (7.77 GB).
 - The placeholder Hessian cache is
   `output/flux2-klein-w4a4-gates/hessian_cache/hessian_diags.npz` (1,989 KB) and
-  was built from the random embedding matrix — do not reuse it for the real run.
+  was built from the random embedding matrix; v5-real uses the real cache instead.
 - The placeholder is in `macaq_dit.py` (~lines 355-363):
   `emb_matrix = torch.randn(50257, 7680)` + `F.embedding(enc_ids, emb_matrix)`.
   The real path needs the Qwen3 text encoder/tokenizer and the DiT's real
