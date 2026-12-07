@@ -109,8 +109,12 @@ a rebuilt build (`v5-real`), keeping the gates build as the measured reference.
 - `24761b8` test(dit): 20 smoke/comparison scripts
 - `1f8efe5` feat(model): opt-in W4A16 mode with guard and fused-path fix
 - `56b7b3c` test(dit): true W4A4 end-to-end eval and image comparison
+- `09a36d8` feat(hessian): real-text calibration cache and --hessian-cache path
 
-Still untracked: `README.md` (stale pre-fix numbers), scratch/debug scripts, `output/`.
+Still uncommitted: `README.md`, `eval_ppl.py`, `build_qwen4_student.py`,
+`macaq_refine_stream_qwen4.py`, `poc/`, `scratch_archive/`, and the build
+directories under `output/` (the 1.94 MB real-calib npz is committed; the
+3.92 GB builds are not).
 
 ## Still open
 
