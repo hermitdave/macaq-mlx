@@ -1,0 +1,31 @@
+prompt_id,prompt,n_seeds,build,psnr_mean,ssim_mean,mae_mean,lpips_mean
+01_cyberpunk,"A futuristic cityscape at sunset, neon lights reflecting on wet streets, cyberpunk aesthetic, highly detailed",2,gates,16.770215,0.612921,22.877282,0.244665
+01_cyberpunk,"A futuristic cityscape at sunset, neon lights reflecting on wet streets, cyberpunk aesthetic, highly detailed",2,v5_real,16.69694,0.599696,23.495314,0.250243
+01_cyberpunk,"A futuristic cityscape at sunset, neon lights reflecting on wet streets, cyberpunk aesthetic, highly detailed",2,mlx4bit_w4a16,17.703206,0.674048,20.470104,0.201562
+02_fox_snow,"A red fox in a snowy forest, soft morning light, highly detailed, naturalistic",2,gates,15.623662,0.674855,27.24424,0.333357
+02_fox_snow,"A red fox in a snowy forest, soft morning light, highly detailed, naturalistic",2,v5_real,16.036562,0.683126,24.628891,0.323287
+02_fox_snow,"A red fox in a snowy forest, soft morning light, highly detailed, naturalistic",2,mlx4bit_w4a16,19.787317,0.8321,14.064079,0.167346
+03_library,"A cozy library with warm lamplight, tall bookshelves, a cat asleep on a chair, painterly",2,gates,18.519849,0.601312,20.805567,0.262578
+03_library,"A cozy library with warm lamplight, tall bookshelves, a cat asleep on a chair, painterly",2,v5_real,18.819132,0.61728,18.28667,0.263792
+03_library,"A cozy library with warm lamplight, tall bookshelves, a cat asleep on a chair, painterly",2,mlx4bit_w4a16,21.456603,0.684998,12.952767,0.219666
+04_astronaut_horse,"An astronaut riding a horse on an alien desert planet, vivid colors, cinematic, highly detailed",2,gates,14.606115,0.590481,30.276038,0.318711
+04_astronaut_horse,"An astronaut riding a horse on an alien desert planet, vivid colors, cinematic, highly detailed",2,v5_real,16.912836,0.653353,20.998222,0.25
+04_astronaut_horse,"An astronaut riding a horse on an alien desert planet, vivid colors, cinematic, highly detailed",2,mlx4bit_w4a16,17.136909,0.696506,20.267148,0.208051
+05_ukiyo_village,"A Japanese woodblock-style mountain village with cherry blossoms, soft rain, artistic",2,gates,13.464156,0.551076,35.10546,0.35257
+05_ukiyo_village,"A Japanese woodblock-style mountain village with cherry blossoms, soft rain, artistic",2,v5_real,14.114992,0.587679,31.966409,0.318026
+05_ukiyo_village,"A Japanese woodblock-style mountain village with cherry blossoms, soft rain, artistic",2,mlx4bit_w4a16,13.993533,0.601846,31.500915,0.311674
+06_hand_cube,"A human hand holding a translucent glass cube, studio lighting, highly detailed, realistic",2,gates,15.090935,0.649271,43.118577,0.291244
+06_hand_cube,"A human hand holding a translucent glass cube, studio lighting, highly detailed, realistic",2,v5_real,14.004627,0.618503,42.058137,0.345042
+06_hand_cube,"A human hand holding a translucent glass cube, studio lighting, highly detailed, realistic",2,mlx4bit_w4a16,19.118767,0.79901,17.295604,0.230516
+07_night_market,"A crowded night market in Asia, colorful lanterns, wet streets, cinematic, highly detailed",2,gates,15.646525,0.574987,25.525607,0.289295
+07_night_market,"A crowded night market in Asia, colorful lanterns, wet streets, cinematic, highly detailed",2,v5_real,14.491817,0.494903,30.156676,0.346177
+07_night_market,"A crowded night market in Asia, colorful lanterns, wet streets, cinematic, highly detailed",2,mlx4bit_w4a16,18.017046,0.690424,18.677886,0.212202
+08_koi_pond,"A red koi fish swimming in a clear pond, lily pads, soft sunlight, macro photography, highly detailed",2,gates,17.043004,0.731433,23.061592,0.280721
+08_koi_pond,"A red koi fish swimming in a clear pond, lily pads, soft sunlight, macro photography, highly detailed",2,v5_real,16.911465,0.738986,23.927017,0.262157
+08_koi_pond,"A red koi fish swimming in a clear pond, lily pads, soft sunlight, macro photography, highly detailed",2,mlx4bit_w4a16,18.448404,0.793131,17.850798,0.229126
+09_mechanic_portrait,"A portrait of an old mechanic with a greasy face and wrench, dramatic side lighting, photorealistic",2,gates,15.962083,0.511234,24.053833,0.381255
+09_mechanic_portrait,"A portrait of an old mechanic with a greasy face and wrench, dramatic side lighting, photorealistic",2,v5_real,18.011931,0.602414,17.96266,0.288788
+09_mechanic_portrait,"A portrait of an old mechanic with a greasy face and wrench, dramatic side lighting, photorealistic",2,mlx4bit_w4a16,21.465934,0.751123,11.531382,0.168321
+10_abstract_landscape,"An abstract geometric landscape with long shadows, bold colors, minimalist, highly detailed",2,gates,23.918588,0.934918,8.167697,0.111394
+10_abstract_landscape,"An abstract geometric landscape with long shadows, bold colors, minimalist, highly detailed",2,v5_real,21.972465,0.9081,11.470287,0.127067
+10_abstract_landscape,"An abstract geometric landscape with long shadows, bold colors, minimalist, highly detailed",2,mlx4bit_w4a16,23.967553,0.913934,8.781481,0.090525
