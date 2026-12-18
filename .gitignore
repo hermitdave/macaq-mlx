@@ -5,3 +5,6 @@ hess_cache/
 *.npy
 *_convert.log
 olmoe_refine.log
+
+# local experiment artifacts
+output/
