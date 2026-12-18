@@ -73,7 +73,7 @@ def main():
     args = ap.parse_args()
 
     mx.set_default_device(mx.gpu)
-    model, tokenizer = load(args.model, trust_remote_code=True)
+    model, tokenizer = load(args.model, trust_remote_code=True, tokenizer_config={"trust_remote_code": True})
     t0 = time.time()
     tokens = get_tokens(tokenizer, args.split, args.max_tokens or None)
     print(f"tokenized {len(tokens)} tokens in {time.time()-t0:.1f}s")

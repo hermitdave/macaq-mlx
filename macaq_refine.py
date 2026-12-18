@@ -14,6 +14,7 @@ Usage:
 import argparse
 import json
 import math
+import os
 import re
 import time
 from pathlib import Path
@@ -173,22 +174,18 @@ def flip_refine(sidx, log2s, W, Hf, n_iters):
     out_d, in_d = sidx.shape
     lead = ()  # no leading dims for dense layers
     print(f"  DEBUG: flip_refine: sidx.shape={sidx.shape}, W.shape={W.shape}, Hf.shape={Hf.shape}", flush=True)
-    # Hf may be 1D (diagonal) or 2D (full matrix) - handle both
-    if Hf.ndim == 1:
-        Hd = Hf
-    else:
-        Hd = mx.diagonal(Hf)
-    # Hf is 1D (diagonal) - reshape to (out_d, 1) for broadcasting with (out_d, in_d)
-    Hd_b = Hd.reshape(-1, 1)
-    print(f"  DEBUG: flip_refine: Hd.shape={Hd.shape}, Hd_b.shape={Hd_b.shape}", flush=True)
+    # Hf may be 1D (diagonal) or 2D (full matrix) - use the diagonal either way
+    Hdiag = Hf if Hf.ndim == 1 else mx.diagonal(Hf)
+    Hd_b = Hdiag.reshape(1, -1)  # (1, in_d) broadcasts with (out_d, in_d)
+    print(f"  DEBUG: flip_refine: Hdiag.shape={Hdiag.shape}, Hd_b.shape={Hd_b.shape}", flush=True)
     # Broadcast Hd to match any batch dims of W (currently only dense layers, out_d only)
-    # Hd_b will be (out_d, 1) which broadcasts to (out_d, in_d)
+    # Hd_b is (1, in_d) and multiplies c_up/c_dn of shape (out_d, in_d).
     se = scale_elem(log2s, in_d)
     What = mx.take(SG, sidx) * se
-    # Compute XTyfp = W * Hf[:, None]  (shape (out_dim, in_dim))
-    # This avoids the matrix multiplication issue when out_dim != in_dim
-    XTyfp = W * Hf[:, None]
-    XTyq = What * Hf[:, None]
+    # XTyq = W * diag(H) elementwise per input feature; using the full
+    # Hf[:, None] would broadcast to 3D when Hf is (in_d, in_d).
+    XTyfp = W * Hdiag[None, :]
+    XTyq = What * Hdiag[None, :]
     rows = mx.arange(out_d)
 
     @mx.compile
@@ -204,18 +201,22 @@ def flip_refine(sidx, log2s, W, Hf, n_iters):
         dl = mx.where(up_better, dl_up, dl_dn)
         best_dL = mx.min(dl, axis=1)
         best_j = mx.argmin(dl, axis=1).astype(mx.int32)
+        best_j_col = best_j[:, None] if best_j.ndim == 1 else best_j
+        best_j_1d = best_j.reshape(-1)
         improving = best_dL < -1e-12
-        ub = mx.take_along_axis(up_better, best_j[:, None], axis=1)[:, 0]
+        ub = mx.take_along_axis(up_better, best_j_col, axis=1)[:, 0]
         c_sel = mx.where(ub,
-                         mx.take_along_axis(c_up, best_j[:, None], axis=1)[:, 0],
-                         mx.take_along_axis(c_dn, best_j[:, None], axis=1)[:, 0])
+                         mx.take_along_axis(c_up, best_j_col, axis=1)[:, 0],
+                         mx.take_along_axis(c_dn, best_j_col, axis=1)[:, 0])
         c_sel = mx.where(improving, c_sel, 0.0)
+        c_sel = mx.reshape(c_sel, (-1,))
         delta = mx.where(ub, 1, -1).astype(mx.int32) * improving.astype(mx.int32)
-        sidx = sidx.at[rows, best_j].add(delta)
+        sidx = sidx.at[rows, best_j_1d].add(delta)
         # Hf is 1D (diagonal) - use mx.take without axis, then reshape to (out_d, 1)
-        Hf_1d = Hf if Hf.ndim == 1 else mx.diagonal(Hf)
+        Hf_1d = Hdiag
         # Changing column j by c adds Hf[row] * c to XTyq[row, j] only.
-        XTyq = XTyq.at[rows, best_j].add(Hf_1d * c_sel)
+        vals = mx.take(Hf_1d, best_j_1d) * c_sel
+        XTyq = XTyq.at[rows, best_j_1d].add(vals)
         return sidx, XTyq, mx.sum(improving.astype(mx.int32))
 
     sweeps = 0
@@ -508,6 +509,30 @@ def refine_switch_linear(q_mod, w_bf, H, ridge, n_flips, screen_offsets, chunk):
     in_d = pw * 8
     sidx, log2s = unpack_mxfp4(q_mod.weight, q_mod.scales)
     mx.eval(sidx, log2s)
+    if H is None:
+        # Plain weight-MSE objective: identity Hessian per expert.
+        before = weight_mse(w_bf, sidx, log2s)
+        sidx_parts, log2s_parts, sweeps_max = [], [], 0
+        for e0 in range(0, E, chunk):
+            e1 = min(e0 + chunk, E)
+            C = e1 - e0
+            Wc = w_bf[e0:e1]
+            Hf = mx.broadcast_to(mx.eye(in_d), (C, in_d, in_d))
+            Hd = mx.ones((C, in_d))
+            sidx_c, log2s_c = screen_exponents(
+                Wc, sidx[e0:e1], log2s[e0:e1], Hd, offsets=screen_offsets)
+            sidx_c, sweeps = flip_refine_b(sidx_c, log2s_c, Wc, Hf, n_flips)
+            sweeps_max = max(sweeps_max, sweeps)
+            sidx_parts.append(sidx_c)
+            log2s_parts.append(log2s_c)
+        sidx = mx.concatenate(sidx_parts, axis=0)
+        log2s = mx.concatenate(log2s_parts, axis=0)
+        after = weight_mse(w_bf, sidx, log2s)
+        packed, scales = pack_mxfp4(sidx, log2s)
+        q_mod.weight = packed
+        q_mod.scales = scales
+        mx.eval(q_mod.weight, q_mod.scales)
+        return before, after, sweeps_max
     before = hessian_objective(w_bf, sidx, log2s, H)
 
     sidx_parts, log2s_parts, sweeps_max = [], [], 0
@@ -578,6 +603,59 @@ def calibration_batches(tokenizer, seq_len, batch_size, max_tokens):
     return [data[i : i + batch_size] for i in range(0, len(data), batch_size)]
 
 
+class ShardTeacher:
+    """Lazy per-shard BF16 weight loader.
+
+    The full BF16 MLX model is ~106 GB; loading it (even lazily) puts the
+    machine under memory pressure during refinement.  The BF16 repo is a
+    normal sharded safetensors file, so for weight-MSE refinement we only
+    need each path's logical weight.  This keeps one ~3 GB shard resident
+    at a time instead of the whole 106 GB model.
+    """
+
+    def __init__(self, path):
+        self.path = path
+        self.index = json.load(open(os.path.join(path, "model.safetensors.index.json")))["weight_map"]
+        self.cache = None
+        self.shard = None
+
+    def key_for(self, p):
+        base = p[:-7] if p.endswith(".weight") else p
+        if base == "lm_head":
+            return "lm_head.weight"
+        if base.startswith("model.layers."):
+            return "model.language_model." + base[len("model."):] + ".weight"
+        if base.startswith("model."):
+            return "model.language_model." + base[len("model."):] + ".weight"
+        return base + ".weight"
+
+    def _load_shard(self, shard):
+        if self.cache is None or self.shard != shard:
+            if self.cache is not None:
+                del self.cache
+                mx.clear_cache()
+            self.cache = mx.load(os.path.join(self.path, shard))
+            self.shard = shard
+        return self.cache
+
+    def get(self, p):
+        if "switch_mlp." in p:
+            # HF stores the fused gate/up expert weights as one (E, 2I, H)
+            # tensor; the MLX switch has separate gate/up projections.
+            layer = re.search(r"layers\.(\d+)\.", p).group(1)
+            if p.endswith("switch_mlp.down_proj"):
+                key = f"model.language_model.layers.{layer}.mlp.experts.down_proj"
+                return self._load_shard(self.index[key])[key].astype(mx.float32)
+            fused_key = f"model.language_model.layers.{layer}.mlp.experts.gate_up_proj"
+            w = self._load_shard(self.index[fused_key])[fused_key]
+            mid = w.shape[1] // 2
+            if p.endswith("switch_mlp.gate_proj"):
+                return w[:, :mid, :].astype(mx.float32)
+            return w[:, mid:, :].astype(mx.float32)
+        key = self.key_for(p)
+        return self._load_shard(self.index[key])[key].astype(mx.float32)
+
+
 # ---------------------------------------------------------------------- main
 def main():
     ap = argparse.ArgumentParser()
@@ -611,8 +689,14 @@ def main():
     mx.set_default_device(mx.gpu)
     t0 = time.time()
     model_q, tokenizer = load(args.model, trust_remote_code=True)
-    model_bf, _ = load(args.bf16, trust_remote_code=True)
-    print(f"loaded models in {time.time()-t0:.1f}s")
+    if args.objective == "mse":
+        teacher = ShardTeacher(args.bf16)
+        model_bf = None
+        print(f"loaded student in {time.time()-t0:.1f}s; "
+              f"BF16 teacher via per-shard loader", flush=True)
+    else:
+        model_bf, _ = load(args.bf16, trust_remote_code=True, lazy=True)
+        print(f"loaded models in {time.time()-t0:.1f}s", flush=True)
 
     dense_targets = [
         (k, m) for k, m in tree_flatten(model_q.leaf_modules(), is_leaf=nn.Module.is_module)
@@ -689,6 +773,7 @@ def main():
         else:
             catchers = []
             for p, kind in paths:
+                print(f"capture {p} kind={kind}", flush=True)
                 mod = get_module(model_bf, p)
                 c = Catcher(mod) if kind == "dense" else SwitchCatcher(mod)
                 set_module(model_bf, p, c)
@@ -710,7 +795,10 @@ def main():
             if H is not None:
                 mx.eval(H)
             q = get_module(model_q, p)
-            if kind == "moe":
+            if args.objective == "mse":
+                W = teacher.get(p)
+                in_d = q.weight.shape[1] * 8 if kind == "dense" else q.weight.shape[2] * 8
+            elif kind == "moe":
                 E, out_d, pw = q.weight.shape
                 in_d = pw * 8
                 W = bf16_switch_weight(get_module(model_bf, p), E, out_d, in_d).astype(mx.float32)
@@ -719,6 +807,8 @@ def main():
                 W = get_module(model_bf, p).weight.astype(mx.float32)
             sidx, log2s = unpack_mxfp4(q.weight, q.scales)
             mx.eval(W, sidx, log2s)
+            print(f"PATH {p} kind={kind} q={q.weight.shape} W={W.shape} "
+                  f"sidx={sidx.shape} log2s={log2s.shape}", flush=True)
 
             # one-time self-check: our unpack must reproduce mx.dequantize
             if n_done == 0:
